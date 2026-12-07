@@ -58,6 +58,28 @@ func _run() -> void:
 	if args.size() > 1 and args[1] == "quick":
 		quit()
 		return
+	if args.size() > 1 and args[1] == "lights":
+		for gg in get_nodes_in_group("guards"):
+			gg.process_mode = Node.PROCESS_MODE_DISABLED
+		# standing inside a floodlight's beam, looking up past the lamp (the owner's bug view)
+		p.global_position = Vector3(9.6, 0, 11.6)
+		await frames(10)
+		aim_cam(Vector3(16, 6.5, 2))
+		await frames(30)
+		await snap("20_under_flood")
+		p.global_position = Vector3(12.5, 0, 7.0)
+		await frames(10)
+		aim_cam(Vector3(8, 8.0, 14))
+		await frames(30)
+		await snap("21_look_at_lamp")
+		# the same lamp from across the yard
+		p.global_position = Vector3(-6, 0, 20)
+		await frames(10)
+		aim_cam(Vector3(10, 3.5, 9))
+		await frames(30)
+		await snap("22_flood_far")
+		quit()
+		return
 	# container lane at night with a guard ahead
 	var g: Guard = main.get_node("Guard_yard_a")
 	g.global_position = Vector3(-27, 0, 4)

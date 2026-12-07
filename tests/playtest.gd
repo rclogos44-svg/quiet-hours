@@ -119,6 +119,17 @@ func _run() -> void:
 			check(q.distance_to(pt) < 0.8, "patrol point %s %s on the navmesh" % [k, pt])
 	check(get_nodes_in_group("guards").size() == 7, "7 guards at notoriety 0 (got %d)" % get_nodes_in_group("guards").size())
 
+	# --- light beams (bug: the beam ran through the ground and, seen from inside, was a big hard-edged wedge)
+	var beams_ok := lvl.beams.size() > 0
+	for bm in lvl.beams:
+		if bm.to.y < 0.2 or bm.near_fade < 2.0:
+			beams_ok = false
+	check(beams_ok, "every light beam stops above the ground and fades near the camera")
+	var flood_max := 0.0
+	for l in lvl.lights:
+		flood_max = maxf(flood_max, l.energy)
+	check(flood_max <= 9.0, "floodlights are dimmed (brightest %.1f)" % flood_max)
+
 	# --- the start faces the gap in the fence (bug: holding W from the start walked into the fence)
 	var hit := lvl.get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(lvl.player_start + Vector3(0, 1, 0), lvl.player_start + Vector3(0, 1, 0) + Vector3(-sin(lvl.player_start_yaw), 0, -cos(lvl.player_start_yaw)) * 8.0, 1))
 	check(hit.is_empty(), "walking straight ahead from the start goes through the gap")

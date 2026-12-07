@@ -6,6 +6,7 @@ extends Node3D
 const T := "res://assets/tex/"
 
 var lights: Array = []          # [{pos, range, energy, dir, cos}] for stealth visibility
+var beams: Array = []           # [{from, to, near_fade}] visible light beams, for tests
 var patrols: Dictionary = {}    # name -> {points, idle_anim, wait}
 var player_start := Vector3(-38.5, 0, 32.4)
 var player_start_yaw := 0.0
@@ -219,7 +220,7 @@ func spot(pos: Vector3, target: Vector3, color: Color, energy: float, rng: float
 	l.look_at_from_position(pos, target, Vector3.UP if absf((target - pos).normalized().y) < 0.99 else Vector3.FORWARD)
 	lights.append({"pos": pos, "range": rng, "energy": energy, "dir": (target - pos).normalized(), "cos": cos(deg_to_rad(angle))})
 	if cone:
-		_cone(pos, (target - pos).normalized(), rng * 0.75, angle, color)
+		_cone(pos, (target - pos).normalized(), rng * 0.85, angle, color)
 	return l
 
 
@@ -236,31 +237,40 @@ func omni(pos: Vector3, color: Color, energy: float, rng: float, shadow := false
 	return l
 
 
-func _cone(pos: Vector3, dir: Vector3, length: float, angle: float, color: Color) -> void:
+## The visible beam under a lamp. It starts at the lens, stops just above the ground (so it
+## never cuts through the floor with a hard edge), fades out along its length, and fades
+## away near the camera so standing inside the beam does not fill the screen with a wedge.
+func _cone(pos: Vector3, dir: Vector3, max_len: float, angle: float, color: Color) -> void:
+	var length := max_len
+	if dir.y < -0.05:
+		length = minf(length, (pos.y - 0.3) / -dir.y)
 	var sh := Shader.new()
 	sh.code = """
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
 uniform vec4 col : source_color;
+uniform float near_fade = 3.0;
 varying float h;
 void vertex() { h = UV.y; }
 void fragment() {
-	float edge = pow(abs(dot(NORMAL, VIEW)), 1.6);
-	float fall = pow(1.0 - h, 0.15) * (1.0 - smoothstep(0.55, 1.0, h));
+	float edge = pow(abs(dot(NORMAL, VIEW)), 1.4);
+	float fall = pow(1.0 - h, 1.25);
+	float near = smoothstep(near_fade * 0.5, near_fade * 2.5, length(VERTEX));
 	ALBEDO = col.rgb;
-	ALPHA = col.a * edge * fall;
+	ALPHA = col.a * edge * fall * near;
 }
 """
 	var m := ShaderMaterial.new()
 	m.shader = sh
-	m.set_shader_parameter("col", Color(color.r, color.g, color.b, 0.07))
+	m.set_shader_parameter("col", Color(color.r, color.g, color.b, 0.16))
+	m.set_shader_parameter("near_fade", 3.0)
 	var cm := CylinderMesh.new()
-	cm.top_radius = 0.18
-	cm.bottom_radius = tan(deg_to_rad(angle)) * length * 0.8
+	cm.top_radius = 0.2
+	cm.bottom_radius = tan(deg_to_rad(angle * 0.62)) * length
 	cm.height = length
 	cm.cap_top = false
 	cm.cap_bottom = false
-	cm.radial_segments = 24
+	cm.radial_segments = 32
 	var mi := MeshInstance3D.new()
 	mi.mesh = cm
 	mi.material_override = m
@@ -269,6 +279,34 @@ void fragment() {
 	var b := Basis.looking_at(dir, Vector3.UP if absf(dir.y) < 0.99 else Vector3.FORWARD)
 	# cylinder's axis is Y; point -Y along dir
 	mi.global_transform = Transform3D(b * Basis(Vector3.RIGHT, PI / 2.0), pos + dir * length * 0.5)
+	beams.append({"from": pos, "to": pos + dir * length, "near_fade": 3.0})
+	# soft glow at the lens, so the light reads as coming from the lamp
+	var halo := MeshInstance3D.new()
+	var q := QuadMesh.new()
+	q.size = Vector2(2.2, 2.2)
+	halo.mesh = q
+	var hm := StandardMaterial3D.new()
+	hm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	hm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	hm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	hm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	hm.no_depth_test = false
+	hm.disable_receive_shadows = true
+	var gt := GradientTexture2D.new()
+	gt.fill = GradientTexture2D.FILL_RADIAL
+	gt.fill_from = Vector2(0.5, 0.5)
+	gt.fill_to = Vector2(1.0, 0.5)
+	var gr := Gradient.new()
+	gr.set_color(0, Color(1, 1, 1, 1))
+	gr.set_color(1, Color(1, 1, 1, 0))
+	gr.add_point(0.25, Color(1, 1, 1, 0.35))
+	gt.gradient = gr
+	hm.albedo_texture = gt
+	hm.albedo_color = Color(color.r, color.g, color.b, 0.75)
+	halo.material_override = hm
+	halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(halo)
+	halo.global_position = pos + dir * 0.15
 
 
 # ---------------------------------------------------------------- world
@@ -661,7 +699,7 @@ func _floodlights() -> void:
 	]
 	for s in spots:
 		var p: Vector3 = s[0]
-		spot(p, s[1], sodium, 12.0, 24.0, 44.0, s[2])
+		spot(p, s[1], sodium, 8.5, 24.0, 44.0, s[2])
 		# pole, arm and lamp head
 		cyl(Vector3(p.x, p.y / 2, p.z), 0.12, p.y, mats.steel, true, 10)
 		var head := box(p + Vector3(0, 0.15, 0), Vector3(0.7, 0.3, 0.5), mats.black, false)

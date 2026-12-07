@@ -14,7 +14,7 @@ cp "$EXP/index.js" "$EXP/index.audio.worklet.js" "$EXP/index.audio.position.work
 cp "$HERE/web/index.html" "$HERE/web/inter.woff2" "$HERE/assets/fonts/LICENSE_OFL.txt" "$OUT/"
 for pair in "index.wasm engine" "index.pck data"; do
 	set -- $pair
-	gzip -9 -c "$EXP/$1" > "$EXP/$2.gz"
+	gzip -9 -n -c "$EXP/$1" > "$EXP/$2.gz"
 	split -b 14680064 -d -a 1 "$EXP/$2.gz" "$OUT/$2-"
 	for f in "$OUT/$2"-?; do mv "$f" "$f.wasm"; done
 done
