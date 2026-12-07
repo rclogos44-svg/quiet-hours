@@ -102,7 +102,10 @@ func _process(delta: float) -> void:
 	toast_label.visible = _toast_t > 0.0
 	toast_label.position = Vector2(vs.x / 2 - 300, vs.y * 0.22)
 	toast_label.size = Vector2(600, 30)
-	if player.weapon == "pistol":
+	if player.no_guns:
+		weapon_label.text = "Fists"
+		ammo_label.text = ""
+	elif player.weapon == "pistol":
 		weapon_label.text = "Pistol  ·  %s" % ("suppressor %d" % player.suppressor if player.suppressor > 0 else "suppressor worn out")
 		ammo_label.text = "%d  /  %d" % [player.mag, player.reserve] if player.reloading <= 0.0 else "Reloading"
 	else:
@@ -128,12 +131,21 @@ func _draw() -> void:
 	draw_rect(Rect2(x, y, 200 * player.hp / player.max_hp, 4), hc)
 	draw_rect(Rect2(x, y + 9, 200, 2), Color(1, 1, 1, 0.1))
 	draw_rect(Rect2(x, y + 9, 200 * player.stamina / 100.0, 2), Color(1, 1, 1, 0.45))
-	# how visible you are: a small light meter
+	# how visible you are: a small light meter (not in the arena, where nobody is hiding)
 	var vis := player.visibility
-	draw_string(font, Vector2(x, y - 14), "Hidden" if vis < 0.3 else ("Exposed" if vis > 0.6 else "Dim light"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.6))
-	for i in 10:
-		var on := float(i) / 10.0 < vis
-		draw_rect(Rect2(x + 90 + i * 11, y - 23, 8, 8), Color(1, 1, 1, 0.85 if on else 0.14))
+	if not player.arena:
+		draw_string(font, Vector2(x, y - 14), "Hidden" if vis < 0.3 else ("Exposed" if vis > 0.6 else "Dim light"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.6))
+		for i in 10:
+			var on := float(i) / 10.0 < vis
+			draw_rect(Rect2(x + 90 + i * 11, y - 23, 8, 8), Color(1, 1, 1, 0.85 if on else 0.14))
+	# combo count, right of centre
+	if player.combo_hits >= 2:
+		var cy := vs.y * 0.42
+		draw_string(font, Vector2(vs.x - 160, cy), "%d" % player.combo_hits, HORIZONTAL_ALIGNMENT_RIGHT, 110, 34, Color(1, 1, 1, 0.95))
+		draw_string(font, Vector2(vs.x - 160, cy + 20), "hits", HORIZONTAL_ALIGNMENT_RIGHT, 110, 13, Color(1, 1, 1, 0.6))
+		var k := clampf(player.combo_clock / 2.5, 0.0, 1.0)
+		draw_rect(Rect2(vs.x - 110, cy + 28, 60, 2), Color(1, 1, 1, 0.15))
+		draw_rect(Rect2(vs.x - 110, cy + 28, 60 * k, 2), Color(1, 1, 1, 0.7))
 	# crosshair
 	if player.weapon == "pistol" and not player.is_down:
 		var gap := 5.0 + (player.spread * 260.0) + (0.0 if player.aiming else 10.0)
@@ -143,10 +155,18 @@ func _draw() -> void:
 		draw_circle(c, 1.3, col)
 	elif not player.is_down:
 		draw_circle(c, 2.0, Color(1, 1, 1, 0.35))
-	# detection arcs around the centre, pointing at each guard who is noticing you
 	var cam := player.cam
+	# a white bolt over anyone winding up a swing you can counter
 	for g in get_tree().get_nodes_in_group("guards"):
-		if g.is_down or (g.meter < 0.03 and g.state != Guard.ALERT):
+		if not g.counterable():
+			continue
+		var hp3: Vector3 = g.head_pos() + Vector3(0, 0.38, 0)
+		if cam.is_position_behind(hp3):
+			continue
+		_bolt(cam.unproject_position(hp3), 11.0)
+	# detection arcs around the centre, pointing at each guard who is noticing you
+	for g in get_tree().get_nodes_in_group("guards"):
+		if g.is_down or g.brawl or (g.meter < 0.03 and g.state != Guard.ALERT):
 			continue
 		var to: Vector3 = g.global_position - player.global_position
 		var local := cam.global_transform.basis.inverse() * to
@@ -172,3 +192,16 @@ func _draw() -> void:
 		var pts := PackedVector2Array([sp + Vector2(0, -7), sp + Vector2(7, 0), sp + Vector2(0, 7), sp + Vector2(-7, 0)])
 		draw_polyline(pts + PackedVector2Array([pts[0]]), Color(1, 1, 1, 0.85), 1.5)
 		draw_string(font, sp + Vector2(-30, 24), "%d m" % dist, HORIZONTAL_ALIGNMENT_CENTER, 60, 12, Color(1, 1, 1, 0.7))
+
+
+## The counter cue: a small lightning bolt, white with a dark edge so it reads on any background.
+func _bolt(at: Vector2, size: float) -> void:
+	var shape := [Vector2(-0.15, -1.0), Vector2(0.55, -1.0), Vector2(0.12, -0.12), Vector2(0.6, -0.12),
+		Vector2(-0.4, 1.15), Vector2(-0.05, 0.18), Vector2(-0.55, 0.18)]
+	var pts := PackedVector2Array()
+	for v in shape:
+		pts.append(at + v * size)
+	var edge := pts.duplicate()
+	edge.append(pts[0])
+	draw_polyline(edge, Color(0, 0, 0, 0.55), 3.0, true)
+	draw_colored_polygon(pts, Color(1, 1, 1, 0.97))

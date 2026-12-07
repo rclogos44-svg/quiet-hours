@@ -4,15 +4,31 @@ A third-person stealth game in Godot 4.5. Pier 9, at night in the rain: get into
 copy the ledger in the office and leave by boat. Stay in the dark, take guards down from
 behind, brawl, or use the suppressed pistol. Earn skill points for each run.
 
+Brawl mode (on the title screen) drops you on a bare lit baseplate, fists only, against waves
+of unarmed fighters.
+
+## Fighting
+- Left click strikes the enemy you push toward (or the one in front of the camera) and closes
+  the gap. The chain mixes jabs, crosses, hooks, uppercuts and kicks; hits build a combo.
+- A white bolt over a head means a swing is coming: right click then to counter. Hold right
+  click to block. Space dodges.
+- F takes down whoever fits the moment: from behind a body slam or a backbreaker over the knee,
+  sprinting a flying kick or a superman punch, a dazed enemy or a 5-hit combo a knockout punch,
+  and with the pistol out a pistol whip.
+
 Play in the browser: https://claude.ai/artifact/DbGrnqQHToXki3MtFunZ1d
 
 ## Controls
-WASD move · Mouse look · Shift sprint · Alt walk · C crouch · F takedown · E use
-Left click punch / fire · Right click aim / block · 1 / 2 fists / pistol · R reload · P pause
+WASD move · Mouse look · Shift sprint · Alt walk · C crouch · F takedown · E use · Space dodge
+Left click strike / fire · Right click counter, block / aim · 1 / 2 fists / pistol · R reload · P pause
 
 ## Run and test
 - Open `project.godot` in Godot 4.5 (Compatibility renderer) and press Play.
 - Playtest: `godot --headless --fixed-fps 60 -s tests/playtest.gd` (prints a one-line summary).
+- Combat playtest (in the brawl arena): `godot --headless --fixed-fps 60 -s tests/combat.gd`.
+- Fight screenshots: `xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 --fixed-fps 60 -s tests/brawl_shots.gd -- OUT_DIR`
+- A move's contact sheet: `xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 -s tools/anim_sheet.gd -- OUT_DIR T_Slam`
+- The fight moves and takedowns are keyframed poses in `scripts/moves.gd`, solved and baked by `scripts/pose_anim.gd`.
 - Screenshots: `xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 -s tests/shots.gd -- OUT_DIR`
 - Web build for an artifact: `tools/pack_web.sh OUT_DIR` (needs the Web export templates).
 - `tools/make_assets.py` makes the sound effects and the generated textures; `tools/bake_outfits.py` paints the clothes onto the character textures.

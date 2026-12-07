@@ -33,7 +33,7 @@ func secs(s: float) -> void:
 
 func reset_ctl() -> void:
 	p.ctl = {"move": Vector2.ZERO, "sprint": false, "walk": false, "crouch": false, "aim": false, "fire": false,
-		"reload": false, "interact": false, "takedown": false, "weapon": "", "block": false}
+		"reload": false, "interact": false, "takedown": false, "weapon": "", "block": false, "counter": false, "dodge": false}
 
 
 func tap(key: String) -> void:
@@ -238,11 +238,16 @@ func _run() -> void:
 	await frames(2)
 	check(p._takedown_target() == g, "takedown still offered a bit off-line (room for error)")
 	await tap("takedown")
-	await secs(1.2)
+	await secs(0.3)
 	check(g.is_down and not g.dead, "takedown knocks out, not kills")
+	for i in 240:
+		if p.act.is_empty():
+			break
+		await frames(1)
+	check(p.act.is_empty(), "the takedown ends and gives control back")
 	check(p.stats.ko == 1, "stats count the knock-out")
 	# loot
-	put(p, g.global_position + Vector3(0.8, 0, 0))
+	put(p, g.body_pos() + Vector3(0.8, 0, 0))
 	var before: int = p.reserve
 	p.ctl.interact = true
 	await frames(3)

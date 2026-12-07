@@ -41,6 +41,18 @@ var label: Label3D
 var _think := 0.0
 var _seen_dist := 99.0
 var _spd := 0.0
+var swing_t := -1.0          # seconds into a telegraphed haymaker; -1 when not swinging
+var _swing_landed := false
+var brawl := false           # unarmed arena fighter: always after the player
+var circle_sign := 1.0
+var _circle_t := 0.0
+var ring := 3.0
+static var last_swing := -9.0
+
+const SWING_HIT := 0.8       # E_Swing lands here
+const SWING_LEN := 1.15
+const COUNTER_FROM := 0.12   # the counter window, shown over the head
+const COUNTER_TO := 0.76
 
 
 func setup(lvl: Level, p: Player, cfg: Dictionary, notoriety: int) -> void:
@@ -53,7 +65,8 @@ func setup(lvl: Level, p: Player, cfg: Dictionary, notoriety: int) -> void:
 	if cfg.outfit == "contractor":
 		hairs = ["Hair_SimpleParted", "Hair_Beard"]
 	var hc: Color = [Color(0.08, 0.06, 0.05), Color(0.3, 0.2, 0.12), Color(0.15, 0.1, 0.07)][randi() % 3]
-	setup_body(cfg.body, cfg.outfit, hairs, hc, false)
+	brawl = cfg.get("brawl", false)
+	setup_body(cfg.body, cfg.outfit, hairs, hc, false, "" if brawl else "auto")
 	pts = cfg.pts
 	idle_anim = cfg.get("idle", "Idle")
 	wait_at = cfg.get("wait", 2.5)
@@ -78,6 +91,12 @@ func setup(lvl: Level, p: Player, cfg: Dictionary, notoriety: int) -> void:
 	add_child(label)
 	Game.noise.connect(_on_noise)
 	_think = randf() * 0.1
+	circle_sign = 1.0 if randf() < 0.5 else -1.0
+	ring = randf_range(2.7, 3.6)
+	if brawl:
+		state = ALERT
+		label.visible = false
+		punch_cd = randf_range(0.6, 2.0)
 
 
 func _physics_process(delta: float) -> void:
@@ -87,14 +106,25 @@ func _physics_process(delta: float) -> void:
 	shoot_cd -= delta
 	punch_cd -= delta
 	_think -= delta
+	if swing_t >= 0.0:
+		_swing_tick(delta)
+	if brawl:
+		_brawl(delta)
+		velocity.y = 0.0 if is_on_floor() else velocity.y - 9.8 * delta
+		move_and_slide()
+		_animate()
+		return
 	if _think <= 0.0:
 		_think = 0.1
 		_perceive(0.1)
 		_check_bodies()
-	if stagger_t > 0.0:
+	if stagger_t > 0.0 or swing_t >= 0.0:
 		velocity = Vector3.ZERO
 		_spd = 0.0
+		if swing_t >= 0.0 and swing_t < 0.55:
+			face_dir(player.global_position - global_position, delta, 6.0)
 		_animate()
+		_update_label()
 		return
 	match state:
 		PATROL:
@@ -221,23 +251,24 @@ func _check_bodies() -> void:
 	for g in get_tree().get_nodes_in_group("guards"):
 		if g == self or not g.is_down or g in found_bodies:
 			continue
-		var to: Vector3 = g.global_position - global_position
+		var bp: Vector3 = g.body_pos()
+		var to: Vector3 = bp - global_position
 		var d := to.length()
 		if d > 14.0:
 			continue
 		if forward().dot(Vector3(to.x, 0, to.z).normalized()) < FOV_COS:
 			continue
-		if not _los(eye, [g.global_position + Vector3(0, 0.3, 0)]):
+		if not _los(eye, [bp + Vector3(0, 0.3, 0)]):
 			continue
 		found_bodies.append(g)
 		g.found_bodies.append(g)
 		heightened = minf(heightened + 0.2, 0.5)
 		meter = maxf(meter, 0.8)
-		last_known = g.global_position
+		last_known = bp
 		Game.play2d("alert", -12.0)
 		_set_state(INVESTIGATE)
-		_go(g.global_position)
-		_radio(g.global_position)
+		_go(bp)
+		_radio(bp)
 		return
 
 
@@ -363,14 +394,12 @@ func _alert(delta: float) -> void:
 		_set_state(SEARCH)
 		return
 	if sees_player and d < 2.3:
-		# close range: fists
+		# close range: a wound-up haymaker the player can read and counter
 		_halt(delta)
 		face_dir(to, delta, 10.0)
 		gun.visible = false
-		if punch_cd <= 0.0 and anim.full_busy <= 0.0:
-			punch_cd = 1.25
-			anim.upper_once("Punch_Jab" if randf() < 0.6 else "Punch_Cross")
-			get_tree().create_timer(0.22, false).timeout.connect(_guard_punch_lands)
+		if punch_cd <= 0.0 and anim.full_busy <= 0.0 and _my_turn():
+			_start_swing()
 		return
 	if sees_player and d < 16.0:
 		_halt(delta)
@@ -386,13 +415,112 @@ func _alert(delta: float) -> void:
 	_move_along(4.2, delta)
 
 
-func _guard_punch_lands() -> void:
-	if is_down or stagger_t > 0.0 or player.is_down:
+# ---------------------------------------------------------------- fist fights
+
+## Only a couple of people swing at once, and never two starts at the same moment, so a
+## crowd fight stays readable. Nobody starts a swing while the player is mid-takedown.
+func _my_turn() -> bool:
+	if player.in_takedown() or Game.clock - last_swing < 0.55:
+		return false
+	var busy := 0
+	for g in get_tree().get_nodes_in_group("guards"):
+		if g != self and not g.is_down and g.swing_t >= 0.0:
+			busy += 1
+	return busy < 2
+
+
+func _start_swing() -> void:
+	swing_t = 0.0
+	_swing_landed = false
+	last_swing = Game.clock
+	punch_cd = randf_range(1.6, 2.8) if brawl else 1.5
+	anim.full_once("E_Swing")
+	Game.play3d("whoosh", global_position + Vector3(0, 1.4, 0), -16.0, 0.2)
+
+
+func _swing_tick(delta: float) -> void:
+	swing_t += delta
+	if swing_t >= SWING_HIT and not _swing_landed:
+		_swing_landed = true
+		_swing_lands()
+	if swing_t >= SWING_LEN:
+		swing_t = -1.0
+
+
+func counterable() -> bool:
+	return not is_down and swing_t >= COUNTER_FROM and swing_t <= COUNTER_TO
+
+
+func _cancel_swing() -> void:
+	swing_t = -1.0
+
+
+func _swing_lands() -> void:
+	if is_down or player.is_down or player.invuln > 0.0:
 		return
 	var to := player.global_position - global_position
-	if to.length() < 2.0 and forward().dot(to.normalized()) > 0.4:
-		player.take_hit(12.0, global_position, true)
+	to.y = 0
+	if to.length() < 2.1 and forward().dot(to.normalized()) > 0.3:
+		player.take_hit(13.0 if brawl else 15.0, global_position, true)
 		Game.play3d("punch", player.chest_pos(), -2.0)
+
+
+## The player read the swing: it stops dead and the counter blow is on its way.
+func countered() -> void:
+	_cancel_swing()
+	stagger_t = maxf(stagger_t, 0.6)
+	anim.stop_full()
+
+
+func _brawl(delta: float) -> void:
+	var to := player.global_position - global_position
+	to.y = 0
+	var d := maxf(to.length(), 0.01)
+	if player.is_down:
+		_halt(delta)
+		return
+	if stagger_t > 0.0 or swing_t >= 0.0:
+		_halt(delta)
+		if swing_t >= 0.0 and swing_t < 0.55:
+			face_dir(to, delta, 6.0)
+		return
+	_circle_t -= delta
+	if _circle_t <= 0.0:
+		_circle_t = randf_range(1.5, 3.5)
+		if randf() < 0.4:
+			circle_sign = -circle_sign
+	var turn := punch_cd <= 0.0 and _my_turn()
+	if turn and d < 1.75:
+		_halt(delta)
+		_start_swing()
+		return
+	var want := 1.3 if turn else ring
+	var dir := Vector3.ZERO
+	var speed := 0.0
+	if d > want + 0.35:
+		dir = to / d
+		speed = 3.8 if d > 5.0 else 2.4
+	elif d < want - 0.35:
+		dir = -to / d
+		speed = 1.5
+	else:
+		dir = to.cross(Vector3.UP).normalized() * circle_sign
+		speed = 1.0
+	# keep out of each other's way
+	for g in get_tree().get_nodes_in_group("guards"):
+		if g == self or g.is_down:
+			continue
+		var away: Vector3 = global_position - g.global_position
+		away.y = 0
+		var dd := away.length()
+		if dd < 1.4 and dd > 0.01:
+			dir += away / dd * (1.4 - dd) * 1.5
+	if dir.length() > 0.01:
+		dir = dir.normalized()
+	_spd = move_toward(_spd, speed, 10.0 * delta)
+	velocity.x = dir.x * _spd
+	velocity.z = dir.z * _spd
+	face_dir(to, delta, 9.0)
 
 
 func _shoot() -> void:
@@ -436,6 +564,7 @@ func _shoot() -> void:
 # ---------------------------------------------------------------- getting hurt
 
 func stagger(t: float) -> void:
+	_cancel_swing()
 	stagger_t = maxf(stagger_t, t)
 	anim.full_once("Hit_Head")
 
@@ -443,9 +572,10 @@ func stagger(t: float) -> void:
 func take_punch(dmg: float, from: Player, heavy: bool) -> void:
 	if is_down:
 		return
+	_cancel_swing()
 	hp -= dmg
 	if hp <= 0.0:
-		_knock_out(false)
+		knocked_out_by(from, "Hit_Knockback" if heavy else "Death01", 0.5 if heavy else 0.0)
 		return
 	stagger_t = 0.55 if not heavy else 0.9
 	anim.full_once("Hit_Knockback" if heavy else ("Hit_Head" if randf() < 0.5 else "Hit_Chest"))
@@ -460,6 +590,7 @@ func take_bullet(head: bool, from: Player, _dir: Vector3) -> void:
 	if is_down:
 		return
 	hp -= 100.0 if head else 38.0
+	_cancel_swing()
 	if hp <= 0.0:
 		killed = true
 		from.stats.kills += 1
@@ -479,7 +610,37 @@ func taken_down(by: Player) -> void:
 	_knock_out(false)
 
 
-func _knock_out(lethal: bool) -> void:
+## Out cold from a blow: face the hitter and fall away from them, sliding back a little.
+func knocked_out_by(by: Player, fall: String, push := 0.0) -> void:
+	if is_down:
+		return
+	by.stats.ko += 1
+	face_dir(by.global_position - global_position, 1.0, 100.0)
+	_knock_out(false, fall)
+	if push > 0.0:
+		var back := -forward() * push
+		create_tween().tween_property(self, "global_position", global_position + back, 0.35).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+
+
+## Caught in a paired takedown: stand on the attacker's root and play the victim's half.
+func paired_down(by: Player, victim_anim: String, root: Vector3, yaw: float) -> void:
+	if is_down:
+		return
+	by.stats.ko += 1
+	global_position = root
+	rotation.y = yaw
+	_knock_out(false, victim_anim, true)
+
+
+## Caught but not out yet (the blow is still coming): freeze and stop swinging.
+func held(t: float) -> void:
+	_cancel_swing()
+	stagger_t = maxf(stagger_t, t)
+	velocity = Vector3.ZERO
+	anim.stop_full()
+
+
+func _knock_out(lethal: bool, fall := "Death01", snap := false) -> void:
 	is_down = true
 	dead = lethal
 	state = DOWNED
@@ -487,11 +648,12 @@ func _knock_out(lethal: bool) -> void:
 	gun.visible = false
 	twist.yaw = 0
 	twist.pitch = 0
+	_cancel_swing()
 	anim.stop_full()
-	anim.down("Death01")
+	anim.down(fall, snap)
 	set_collision_down()
 	label.text = ""
-	get_tree().create_timer(0.7, false).timeout.connect(func(): Game.play3d("body", global_position, -4.0))
+	get_tree().create_timer(0.7, false).timeout.connect(func(): Game.play3d("body", body_pos(), -4.0))
 	Game.make_noise(global_position, 4.0, "body")
 
 
@@ -501,6 +663,9 @@ func _animate() -> void:
 	if is_down:
 		return
 	var name := idle_anim if (state == PATROL and post) or (state == PATROL and wait_t > 0.0) else "Idle"
+	var fighting := brawl or (state == ALERT and not gun.visible)
+	if fighting:
+		name = "Fight_Idle"
 	var speed := 1.0
 	if _spd > 2.6:
 		name = "Jog_Fwd"
@@ -508,8 +673,14 @@ func _animate() -> void:
 	elif _spd > 0.2:
 		name = "Walk"
 		speed = clampf(_spd / 1.4, 0.7, 1.4)
+		# backing off while facing the player: walk backwards
+		if Vector3(velocity.x, 0, velocity.z).normalized().dot(forward()) < -0.3:
+			speed = -speed
 	anim.loco(name, speed)
-	if state == ALERT and gun.visible:
+	if fighting:
+		anim.upper("Fight_Idle" if _spd > 0.2 else "")
+		relax_twist()
+	elif state == ALERT and gun.visible:
 		anim.upper("Pistol_Aim_Neutral")
 	else:
 		anim.upper("")

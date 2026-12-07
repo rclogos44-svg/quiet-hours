@@ -1,7 +1,9 @@
 extends Node3D
 ## Flow: title -> prep (skills) -> mission -> result. Builds Pier 9, spawns the player and guards.
+## Brawl mode swaps Pier 9 for a bare baseplate and sends waves of unarmed fighters.
 
 static var skip_title := false
+static var mode := "job"         # "job" (Pier 9) or "brawl" (the arena)
 
 var level: Level
 var player: Player
@@ -19,10 +21,14 @@ var _orbit := 0.0
 var _thunder_t := 14.0
 var _lightning := 0.0
 var _moon: DirectionalLight3D
+var wave := 0
+var _wave_wait := -1.0
+var auto_waves := true
 
 
 func _ready() -> void:
 	font = load("res://assets/fonts/Inter.ttf")
+	Level.arena = mode == "brawl"
 	level = Level.new()
 	add_child(level)
 	for c in level.get_children():
@@ -30,7 +36,7 @@ func _ready() -> void:
 			_moon = c
 	ui = CanvasLayer.new()
 	add_child(ui)
-	var rs: AudioStreamWAV = Game.stream("rain")
+	var rs: AudioStreamWAV = Game.stream("rain") if mode == "job" else null
 	if rs:
 		rs.loop_mode = AudioStreamWAV.LOOP_FORWARD
 		rs.loop_end = rs.data.size() / 2
@@ -47,7 +53,9 @@ func _ready() -> void:
 	level.bake_nav()
 	if Game.test_mode:
 		return
-	if skip_title:
+	if mode == "brawl":
+		start_brawl()
+	elif skip_title:
 		_show_prep()
 	else:
 		_show_title()
@@ -68,6 +76,8 @@ func _process(delta: float) -> void:
 
 
 func _weather(delta: float) -> void:
+	if mode == "brawl":
+		return
 	_thunder_t -= delta
 	if _thunder_t <= 0.0:
 		_thunder_t = randf_range(25.0, 50.0)
@@ -127,11 +137,14 @@ func start_mission() -> void:
 
 
 func objective_text() -> String:
+	if mode == "brawl":
+		var best := player.best_combo if player else 0
+		return "Wave %d     Down  %d     Best combo  %d" % [wave, player.stats.ko if player else 0, best]
 	return "Get to the boat on the north quay" if has_ledger else "Copy the ledger in the warehouse office"
 
 
 func objective_world() -> Vector3:
-	if player == null:
+	if player == null or mode == "brawl":
 		return Vector3.ZERO
 	return level.exit_pos + Vector3(0, 1.0, 0) if has_ledger else level.objective_pos + Vector3(0, 0.3, 0)
 
@@ -171,7 +184,108 @@ func player_died() -> void:
 	if done:
 		return
 	done = true
+	if mode == "brawl":
+		Game.data.brawl_best = maxi(int(Game.data.get("brawl_best", 0)), wave)
+		Game.save()
+		get_tree().create_timer(2.2, false).timeout.connect(_finish_brawl)
+		return
 	get_tree().create_timer(2.2, false).timeout.connect(func(): _finish(false, "", 0))
+
+
+# ---------------------------------------------------------------- brawl
+
+func start_brawl() -> void:
+	_clear_menu()
+	player = Player.new()
+	player.main = self
+	player.no_guns = true
+	player.arena = true
+	add_child(player)
+	player.setup(level)
+	player.global_position = level.player_start
+	player.cam_yaw = level.player_start_yaw
+	player.rotation.y = level.player_start_yaw
+	player.cam.current = true
+	hud = Hud.new()
+	hud.player = player
+	hud.main = self
+	ui.add_child(hud)
+	mission_on = true
+	wave = 0
+	next_wave()
+	if not Game.test_mode:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		hud.toast("LMB strike   ·   RMB on the bolt to counter, hold to block   ·   Space dodge   ·   F takedown", 6.0)
+
+
+## Clear the last wave's bodies and send in the next, a little bigger and tougher.
+func next_wave() -> void:
+	for g in get_tree().get_nodes_in_group("guards"):
+		if g.is_down:
+			g.remove_from_group("guards")
+			g.queue_free()
+	wave += 1
+	if wave > 1:
+		player.hp = minf(player.max_hp, player.hp + 35.0)
+	var n := mini(wave + 1, 7)
+	var spin := randf() * TAU
+	for i in n:
+		# a ring around the player, never on top of them, kept on the plate
+		var ang := spin + TAU * i / n + randf_range(-0.2, 0.2)
+		var pos := player.global_position + Vector3(sin(ang), 0, cos(ang)) * randf_range(11.0, 13.0)
+		var lim := Level.ARENA_R - 2.0
+		pos = Vector3(clampf(pos.x, -lim, lim), 0, clampf(pos.z, -lim, lim))
+		var female := randf() < 0.3
+		var outfit: String = "guard_f" if female else ["contractor", "guard_m"][randi() % 2]
+		var g := Guard.new()
+		g.name = "Thug_%d_%d" % [wave, i]
+		add_child(g)
+		g.global_position = pos
+		g.setup(level, player, {"pts": [pos], "body": "Female" if female else "Male", "outfit": outfit, "brawl": true}, 0)
+		g.max_hp = minf(40.0 + 8.0 * wave, 100.0)
+		g.hp = g.max_hp
+		g.face_dir(-pos, 1.0, 100.0)
+	if hud and wave > 1:
+		hud.toast("Wave %d" % wave, 2.0)
+
+
+func _physics_process(delta: float) -> void:
+	if mode != "brawl" or not mission_on or done or not auto_waves:
+		return
+	for g in get_tree().get_nodes_in_group("guards"):
+		if not g.is_down:
+			_wave_wait = -1.0
+			return
+	if _wave_wait < 0.0:
+		_wave_wait = 2.5
+	_wave_wait -= delta
+	if _wave_wait <= 0.0:
+		_wave_wait = -1.0
+		next_wave()
+
+
+func _finish_brawl() -> void:
+	Engine.time_scale = 1.0
+	var v := _base_menu(0.72)
+	_text(v, "You went down", 48, Color(1, 1, 1), 800)
+	_text(v, "Wave  %d     Knocked out  %d     Best combo  %d" % [wave, player.stats.ko, player.best_combo], 17, Color(1, 1, 1, 0.8))
+	_text(v, "Watch for the bolt over a head: RMB right then turns their swing into your hit.", 14, Color(1, 1, 1, 0.55))
+	_button(v, "Fight again", _restart, true)
+	_button(v, "Back to the title", _to_title)
+
+
+func _to_title() -> void:
+	get_tree().paused = false
+	Engine.time_scale = 1.0
+	mode = "job"
+	skip_title = false
+	get_tree().reload_current_scene()
+
+
+func _to_brawl() -> void:
+	mode = "brawl"
+	skip_title = true
+	get_tree().reload_current_scene()
 
 
 func flash(a: float) -> void:
@@ -270,8 +384,17 @@ func _show_title() -> void:
 	var gap := Control.new()
 	gap.custom_minimum_size = Vector2(0, 10)
 	v.add_child(gap)
-	_button(v, "Play", _show_prep, true)
-	var keys := _text(v, "WASD move · Shift sprint · C crouch · F takedown · LMB punch / fire · RMB block / aim · R reload · 1 2 weapons · E use · P pause", 13, Color(1, 1, 1, 0.5))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	v.add_child(row)
+	_button(row, "Play", _show_prep, true)
+	_button(row, "Brawl", _to_brawl)
+	var best := int(Game.data.get("brawl_best", 0))
+	if best > 0:
+		_text(v, "Brawl: fists only, wave after wave on a bare plate. Best wave  %d" % best, 13, Color(1, 1, 1, 0.55))
+	else:
+		_text(v, "Brawl: fists only, wave after wave on a bare plate.", 13, Color(1, 1, 1, 0.55))
+	var keys := _text(v, "WASD move · Shift sprint · C crouch · F takedown · LMB strike / fire · RMB counter, block / aim · Space dodge · R reload · 1 2 weapons · E use · P pause", 13, Color(1, 1, 1, 0.5))
 	keys.custom_minimum_size = Vector2(0, 40)
 
 
@@ -322,6 +445,10 @@ func _toggle_pause() -> void:
 	var v := _base_menu(0.6)
 	_text(v, "Paused", 34, Color(1, 1, 1), 700)
 	_button(v, "Resume", _toggle_pause, true)
+	if mode == "brawl":
+		_button(v, "Restart the brawl", _restart)
+		_button(v, "Back to the title", _to_title)
+		return
 	_button(v, "Restart the job", _restart)
 	_button(v, "Skills", func(): get_tree().paused = false; skip_title = true; get_tree().reload_current_scene())
 

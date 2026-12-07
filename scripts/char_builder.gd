@@ -28,6 +28,13 @@ static func anim_lib() -> AnimationLibrary:
 			a.loop_mode = Animation.LOOP_LINEAR if n in LOOPS else Animation.LOOP_NONE
 			_lib.add_animation(n, a)
 		s.free()
+	# our own moves, baked from keyframed poses on the male skeleton
+	var body: Node = load("res://assets/chars/Superhero_Male_FullBody.gltf").instantiate()
+	PoseAnim.init_from(body.get_node("Armature/Skeleton3D"))
+	var moves := Moves.all()
+	for n in moves:
+		_lib.add_animation(n, PoseAnim.bake(moves[n]))
+	body.free()
 	return _lib
 
 

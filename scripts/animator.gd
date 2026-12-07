@@ -5,15 +5,18 @@ extends AnimationTree
 ## and a final "down" pose (knocked out or dead).
 
 const LOCO := ["Idle", "Walk", "Jog_Fwd", "Sprint", "Crouch_Idle", "Crouch_Fwd", "Pistol_Idle",
-	"Idle_TalkingPhone", "Idle_FoldArms", "Walk_Formal", "Idle_Torch", "Idle_Talking", "Walk_Carry"]
-const UPPER := ["Pistol_Aim_Neutral", "Pistol_Idle", "Idle_Shield", "Sword_Block"]
-const DOWN := ["Death01", "Hit_Knockback"]
+	"Idle_TalkingPhone", "Idle_FoldArms", "Walk_Formal", "Idle_Torch", "Idle_Talking", "Walk_Carry", "Fight_Idle"]
+const UPPER := ["Pistol_Aim_Neutral", "Pistol_Idle", "Idle_Shield", "Sword_Block", "Fight_Idle"]
+## Knocked-out and dead poses. The paired takedown victims play their whole move here and
+## stay on its last frame.
+const DOWN := ["Death01", "Hit_Knockback", "V_Slam", "V_Backbreaker"]
 
 var _uanim: AnimationNodeAnimation
 var _fanim: AnimationNodeAnimation
 var _loco_now := ""
 var _upper_on := false
 var full_busy := 0.0
+var _life: AnimationNodeTransition
 
 
 static func create(char_root: Node3D) -> Animator:
@@ -90,14 +93,18 @@ func _build(char_root: Node3D) -> void:
 	_fanim = AnimationNodeAnimation.new()
 	_fanim.animation = "Hit_Chest"
 	bt.add_node("fanim", _fanim)
+	var fs := AnimationNodeTimeScale.new()
+	bt.add_node("fscale", fs)
+	bt.connect_node("fscale", 0, "fanim")
 	var fo := AnimationNodeOneShot.new()
 	fo.fadein_time = 0.08
 	fo.fadeout_time = 0.22
 	bt.add_node("fone", fo)
 	bt.connect_node("fone", 0, "uone")
-	bt.connect_node("fone", 1, "fanim")
+	bt.connect_node("fone", 1, "fscale")
 
 	var life := AnimationNodeTransition.new()
+	_life = life
 	life.xfade_time = 0.18
 	life.add_input("alive")
 	bt.add_node("life", life)
@@ -137,13 +144,14 @@ func upper_once(n: String) -> void:
 	set("parameters/uone/request", AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
 
 
-func full_once(n: String) -> float:
+func full_once(n: String, speed := 1.0) -> float:
 	_fanim.animation = n
+	set("parameters/fscale/scale", speed)
 	set("parameters/fone/request", AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
 	var ap: AnimationPlayer = get_node(anim_player)
 	var len := ap.get_animation(n).length if ap.has_animation(n) else 0.5
-	full_busy = len
-	return len
+	full_busy = len / speed
+	return full_busy
 
 
 func stop_full() -> void:
@@ -151,7 +159,12 @@ func stop_full() -> void:
 	full_busy = 0.0
 
 
-func down(n: String) -> void:
+## Switch to a down pose. snap skips the cross-fade, for paired moves that start where the
+## body already stands.
+func down(n: String, snap := false) -> void:
+	if snap:
+		_life.xfade_time = 0.0
+		get_tree().create_timer(0.2, true, false, true).timeout.connect(func(): _life.xfade_time = 0.18)
 	set("parameters/life/transition_request", n)
 
 

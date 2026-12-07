@@ -22,8 +22,9 @@ const PERKS := {
 	],
 }
 
-var data := {"points": 1, "perks": [], "notoriety": 0, "runs": 0, "best": ""}
+var data := {"points": 1, "perks": [], "notoriety": 0, "runs": 0, "best": "", "brawl_best": 0}
 var test_mode := false
+var clock := 0.0               # game seconds, for spacing out enemy attacks
 var _slow_t := 0.0
 var _sounds := {}
 
@@ -96,7 +97,7 @@ func load_save() -> void:
 
 
 func reset_save() -> void:
-	data = {"points": 1, "perks": [], "notoriety": 0, "runs": 0, "best": ""}
+	data = {"points": 1, "perks": [], "notoriety": 0, "runs": 0, "best": "", "brawl_best": 0}
 	save()
 
 
@@ -111,6 +112,11 @@ func slowmo(scale: float, seconds: float) -> void:
 		return
 	Engine.time_scale = scale
 	_slow_t = seconds
+
+
+func _physics_process(delta: float) -> void:
+	if not get_tree().paused:
+		clock += delta
 
 
 func _process(delta: float) -> void:

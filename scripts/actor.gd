@@ -23,12 +23,15 @@ var _head_bone := -1
 var _chest_bone := -1
 
 
-func setup_body(body: String, outfit: String, hairs: Array, hair_color: Color, suppressed: bool) -> void:
+func setup_body(body: String, outfit: String, hairs: Array, hair_color: Color, suppressed: bool, gear := "auto") -> void:
 	model = CharBuilder.build(body, outfit, hairs, hair_color)
 	model.rotation.y = PI  # models face +Z; Godot forward is -Z
 	add_child(model)
 	skel = model.get_node("Armature/Skeleton3D")
-	CharBuilder.add_gear(model, body, "hivis" if outfit.begins_with("guard") else "carrier")
+	if gear == "auto":
+		gear = "hivis" if outfit.begins_with("guard") else "carrier"
+	if gear != "":
+		CharBuilder.add_gear(model, body, gear)
 	anim = Animator.create(model)
 	twist = AimTwist.new()
 	skel.add_child(twist)
@@ -119,6 +122,12 @@ func forward() -> Vector3:
 
 func head_pos() -> Vector3:
 	return skel.global_transform * skel.get_bone_global_pose(_head_bone).origin + Vector3(0, 0.08, 0)
+
+
+## Where the body is on the ground. A paired takedown leaves the body away from the root.
+func body_pos() -> Vector3:
+	var p := skel.global_transform * skel.get_bone_global_pose(1).origin
+	return Vector3(p.x, global_position.y, p.z)
 
 
 func chest_pos() -> Vector3:

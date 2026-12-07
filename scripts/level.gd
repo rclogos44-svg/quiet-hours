@@ -6,6 +6,8 @@ extends Node3D
 const T := "res://assets/tex/"
 
 const MOON := 0.55            # moonlight; a little brighter so the dark stays readable
+static var arena := false     # build the brawl baseplate instead of Pier 9
+const ARENA_R := 19.0         # half the width of the plate people can stand on
 var lights: Array = []          # [{pos, range, energy, dir, cos}] for stealth visibility
 var beams: Array = []           # [{from, to, near_fade}] visible light beams, for tests
 var patrols: Dictionary = {}    # name -> {points, idle_anim, wait}
@@ -25,6 +27,9 @@ func _ready() -> void:
 	static_root = Node3D.new()
 	static_root.name = "Static"
 	add_child(static_root)
+	if arena:
+		_arena()
+		return
 	_materials()
 	_environment()
 	_ground()
@@ -838,7 +843,8 @@ func _navigation() -> void:
 
 
 func bake_nav() -> void:
-	nav.bake_navigation_mesh(false)
+	if nav:
+		nav.bake_navigation_mesh(false)
 
 
 ## How lit a point is, 0 (black) to 1 (floodlit). Uses the level's known lights and line of sight.
@@ -864,3 +870,117 @@ func light_at(p: Vector3) -> float:
 			continue
 		v += f
 	return clampf(v, 0.0, 1.0)
+
+
+# ---------------------------------------------------------------- brawl arena
+
+## A plain lit baseplate for fist fights: a grey plate with a 1 m grid, a painted ring, a
+## low rim, and an even overcast light so every move reads.
+func _arena() -> void:
+	player_start = Vector3(0, 0, 7)
+	player_start_yaw = 0.0
+	var env := Environment.new()
+	var sky := Sky.new()
+	var sm := ProceduralSkyMaterial.new()
+	sm.sky_top_color = Color(0.06, 0.07, 0.095)
+	sm.sky_horizon_color = Color(0.2, 0.205, 0.22)
+	sm.ground_bottom_color = Color(0.04, 0.04, 0.045)
+	sm.ground_horizon_color = Color(0.14, 0.14, 0.15)
+	sky.sky_material = sm
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.4, 0.43, 0.5)
+	env.ambient_light_energy = 0.7
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 1.0
+	env.tonemap_white = 6.0
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.13, 0.135, 0.15)
+	env.fog_density = 0.012
+	env.fog_sky_affect = 0.3
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.06
+	env.adjustment_saturation = 0.95
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.light_color = Color(1.0, 0.96, 0.9)
+	sun.light_energy = 1.5
+	sun.rotation_degrees = Vector3(-58, 30, 0)
+	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 40.0
+	sun.shadow_blur = 1.2
+	add_child(sun)
+	# the plate
+	var size := ARENA_R * 2.0 + 6.0
+	var floor_mi := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(size, size)
+	floor_mi.mesh = pm
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode diffuse_burley;
+uniform float ring_r = 8.0;
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+float line(float v, float w) {
+	float f = abs(fract(v - 0.5) - 0.5);
+	float aa = fwidth(v) * 1.2;
+	return 1.0 - smoothstep(w - aa, w + aa, f);
+}
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void fragment() {
+	vec2 p = wp.xz;
+	vec3 base = vec3(0.19, 0.195, 0.2);
+	// each 4 m panel a touch different, like real plate
+	base *= 0.96 + 0.06 * hash(floor(p / 4.0));
+	float g1 = max(line(p.x, 0.012), line(p.y, 0.012));
+	float g4 = max(line(p.x / 4.0, 0.006), line(p.y / 4.0, 0.006));
+	vec3 c = mix(base, base * 1.35, g1 * 0.7);
+	c = mix(c, base * 1.6, g4);
+	float r = length(p);
+	float ring = 1.0 - smoothstep(0.06, 0.06 + fwidth(r) * 1.5, abs(r - ring_r));
+	float spot = 1.0 - smoothstep(0.22, 0.22 + fwidth(r) * 1.5, r);
+	c = mix(c, vec3(0.6), max(ring, spot) * 0.8);
+	ALBEDO = c;
+	ROUGHNESS = 0.82;
+}
+"""
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	floor_mi.material_override = m
+	static_root.add_child(floor_mi)
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var bs := BoxShape3D.new()
+	bs.size = Vector3(size, 1.0, size)
+	cs.shape = bs
+	cs.position.y = -0.5
+	body.add_child(cs)
+	static_root.add_child(body)
+	# a low dark rim around the edge, and invisible walls just inside it
+	var rim := _flat(Color(0.13, 0.135, 0.14), 0.7)
+	var e := size / 2.0
+	for side in [[Vector3(0, 0.12, -e), Vector3(size, 0.24, 0.5)], [Vector3(0, 0.12, e), Vector3(size, 0.24, 0.5)],
+			[Vector3(-e, 0.12, 0), Vector3(0.5, 0.24, size)], [Vector3(e, 0.12, 0), Vector3(0.5, 0.24, size)]]:
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = side[1]
+		mi.mesh = bm
+		mi.material_override = rim
+		mi.position = side[0]
+		static_root.add_child(mi)
+	for side in [[Vector3(0, 1.5, -ARENA_R - 0.5), Vector3(size, 3, 1)], [Vector3(0, 1.5, ARENA_R + 0.5), Vector3(size, 3, 1)],
+			[Vector3(-ARENA_R - 0.5, 1.5, 0), Vector3(1, 3, size)], [Vector3(ARENA_R + 0.5, 1.5, 0), Vector3(1, 3, size)]]:
+		var wb := StaticBody3D.new()
+		var wc := CollisionShape3D.new()
+		var wbs := BoxShape3D.new()
+		wbs.size = side[1]
+		wc.shape = wbs
+		wb.position = side[0]
+		wb.add_child(wc)
+		static_root.add_child(wb)

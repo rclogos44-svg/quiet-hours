@@ -21,7 +21,7 @@ var _look_grace := 0.0
 var _was_captured := false
 var scripted := false
 var ctl := {"move": Vector2.ZERO, "sprint": false, "walk": false, "crouch": false, "aim": false, "fire": false,
-	"reload": false, "interact": false, "takedown": false, "weapon": "", "block": false}
+	"reload": false, "interact": false, "takedown": false, "weapon": "", "block": false, "counter": false, "dodge": false}
 
 var weapon := "fists"
 var crouched := false
@@ -33,11 +33,22 @@ var suppressor := 30
 var reloading := 0.0
 var fire_cd := 0.0
 var spread := 0.0
-var combo := 0
-var combo_t := 0.0
-var punch_t := 0.0
-var punch_hit_at := 0.0
-var punch_kind := ""
+var act := {}                # the move being done right now (strike, counter, dodge, takedown)
+var combo_hits := 0
+var combo_clock := 0.0
+var best_combo := 0
+var _combo_spent := 0
+var invuln := 0.0
+var no_guns := false
+var arena := false
+var takedown_kind := ""
+var _strike_i := 0
+var _queued := false
+var _td_flip := false
+var _air_flip := false
+var _dodge_cd := 0.0
+var _fight_t := 0.0
+var _fighting := false
 var hurt_t := 0.0
 var stamina := 100.0
 var blocking := false
@@ -45,7 +56,6 @@ var visibility := 0.5
 var vis_raw := 0.5
 var _vis_t := 0.0
 var step_dist := 0.0
-var takedown_t := 0.0
 var interact_t := 0.0
 var shake := 0.0
 var fov_kick := 0.0
@@ -117,6 +127,8 @@ func _read_input() -> void:
 	ctl.reload = Input.is_action_just_pressed("reload")
 	ctl.interact = Input.is_action_pressed("interact")
 	ctl.takedown = Input.is_action_just_pressed("takedown")
+	ctl.counter = Input.is_action_just_pressed("aim")
+	ctl.dodge = Input.is_action_just_pressed("jump")
 	ctl.weapon = ""
 	if Input.is_action_just_pressed("fists"):
 		ctl.weapon = "fists"
@@ -140,17 +152,22 @@ func _physics_process(delta: float) -> void:
 		_camera(delta)
 		return
 	_timers(delta)
-	if ctl.weapon != "" and ctl.weapon != weapon and takedown_t <= 0.0:
+	if no_guns and ctl.weapon == "pistol":
+		ctl.weapon = ""
+	if ctl.weapon != "" and ctl.weapon != weapon and act.is_empty():
 		weapon = ctl.weapon
 		reloading = 0.0
 		_weapon_visuals()
 		changed.emit()
-	if ctl.crouch:
+	if ctl.crouch and act.is_empty():
 		crouched = not crouched
 		_set_crouch(crouched)
-	aiming = ctl.aim and weapon == "pistol" and takedown_t <= 0.0
-	blocking = ctl.aim and weapon == "fists" and takedown_t <= 0.0 and punch_t <= 0.0 and stamina > 5.0
-	_movement(delta)
+	aiming = ctl.aim and weapon == "pistol" and act.is_empty()
+	blocking = ctl.aim and weapon == "fists" and act.is_empty() and stamina > 5.0
+	if act.is_empty():
+		_movement(delta)
+	else:
+		_act_step(delta)
 	_combat(delta)
 	_interact(delta)
 	_animate()
@@ -160,8 +177,12 @@ func _physics_process(delta: float) -> void:
 
 func _timers(delta: float) -> void:
 	fire_cd -= delta
-	combo_t -= delta
-	takedown_t -= delta
+	invuln -= delta
+	_dodge_cd -= delta
+	combo_clock -= delta
+	if combo_clock <= 0.0 and combo_hits > 0:
+		combo_hits = 0
+		_combo_spent = 0
 	spread = maxf(0.0, spread - delta * 3.0)
 	hurt_t += delta
 	if hurt_t > 4.0 and hp < max_hp:
@@ -176,11 +197,6 @@ func _timers(delta: float) -> void:
 			mag += take
 			reserve -= take
 			changed.emit()
-	if punch_t > 0.0:
-		punch_t -= delta
-		if punch_hit_at > 0.0 and punch_t <= punch_hit_at:
-			punch_hit_at = 0.0
-			_punch_connect()
 
 
 func _update_visibility() -> void:
@@ -219,8 +235,6 @@ func _movement(delta: float) -> void:
 		speed = WALK if not aiming else 2.0
 	elif ctl.sprint and ctl.move.length() > 0.3:
 		speed = SPRINT
-	if takedown_t > 0.0 or (anim.full_busy > 0.0 and punch_t > 0.0 and punch_kind == "hook"):
-		speed = 0.0
 	var target := dir * speed
 	var accel := 14.0 if target.length() > velocity.length() else 18.0
 	_move = _move.move_toward(target, accel * delta)
@@ -231,7 +245,7 @@ func _movement(delta: float) -> void:
 	var hs := Vector2(velocity.x, velocity.z).length()
 	# where the body faces
 	var aim_dir := -Basis(Vector3.UP, cam_yaw).z
-	if aiming or blocking or punch_t > 0.0:
+	if aiming or blocking:
 		face_dir(aim_dir, delta, 14.0)
 	elif hs > 0.2:
 		face_dir(Vector3(velocity.x, 0, velocity.z), delta, 10.0)
@@ -254,8 +268,13 @@ func _movement(delta: float) -> void:
 
 
 func _animate() -> void:
+	if not act.is_empty():
+		anim.loco("Fight_Idle")
+		anim.upper("")
+		relax_twist()
+		return
 	var hs := Vector2(velocity.x, velocity.z).length()
-	var name := "Idle"
+	var name := "Fight_Idle" if _fighting and not crouched else "Idle"
 	var speed := 1.0
 	if crouched:
 		name = "Crouch_Fwd" if hs > 0.2 else "Crouch_Idle"
@@ -279,6 +298,8 @@ func _animate() -> void:
 		anim.upper("Pistol_Aim_Neutral" if reloading <= 0.0 else "Pistol_Idle")
 	elif blocking:
 		anim.upper("Idle_Shield")
+	elif _fighting and hs > 0.2 and not crouched:
+		anim.upper("Fight_Idle")
 	else:
 		anim.upper("")
 	if aiming or blocking:
@@ -322,16 +343,62 @@ func _weapon_visuals() -> void:
 
 
 # ---------------------------------------------------------------- combat
+## Freeflow fighting. A strike picks the enemy you push toward (or the one the camera faces),
+## closes the gap and lands. Hits build a combo. Read a wind-up and press RMB to counter,
+## hold RMB to block, Space to dodge. F does the takedown that fits the moment.
 
-func _combat(_delta: float) -> void:
+const STRIKES := [
+	{"anim": "Punch_Jab", "hit": 0.24, "len": 0.5, "dmg": 14.0, "contact": 1.0, "speed": 1.15},
+	{"anim": "Punch_Cross", "hit": 0.27, "len": 0.55, "dmg": 18.0, "contact": 1.0, "speed": 1.1},
+	{"anim": "Melee_Hook", "hit": 0.3, "len": 0.5, "dmg": 24.0, "contact": 0.95},
+	{"anim": "F_Uppercut", "hit": 0.3, "len": 0.56, "dmg": 26.0, "contact": 0.8, "heavy": true},
+	{"anim": "F_FrontKick", "hit": 0.32, "len": 0.62, "dmg": 24.0, "contact": 1.1, "heavy": true},
+	{"anim": "F_Roundhouse", "hit": 0.33, "len": 0.72, "dmg": 30.0, "contact": 1.05, "heavy": true},
+]
+const CHAIN := [0, 1, 2, 3, 0, 1, 4, 2, 5]
+const REACH := 5.0
+const COMBO_TAKEDOWN := 5
+const TAKEDOWNS := {
+	"slam": {"anim": "T_Slam", "victim": "V_Slam", "hit": 1.36, "len": 2.1},
+	"backbreaker": {"anim": "T_Backbreaker", "victim": "V_Backbreaker", "hit": 1.05, "len": 2.3},
+	"ko": {"anim": "T_KOPunch", "hit": 0.46, "len": 1.05, "contact": 0.9, "fall": "Hit_Knockback", "push": 0.9},
+	"whip": {"anim": "T_PistolWhip", "hit": 0.42, "len": 0.9, "contact": 0.85, "fall": "Death01", "push": 0.0},
+	"flykick": {"anim": "T_FlyKick", "hit": 0.34, "len": 1.0, "contact": 1.05, "fall": "Hit_Knockback", "push": 1.8},
+	"superman": {"anim": "T_Superman", "hit": 0.31, "len": 0.95, "contact": 1.05, "fall": "Hit_Knockback", "push": 1.3},
+}
+
+
+func _combat(delta: float) -> void:
+	_fight_t -= delta
+	if _fight_t <= 0.0:
+		_fight_t = 0.25
+		_fighting = weapon == "fists" and _enemy_near(9.0)
 	target_guard = _takedown_target()
-	if ctl.takedown and target_guard:
-		_do_takedown(target_guard)
+	var fists := weapon == "fists"
+	if not act.is_empty():
+		if fists and ctl.get("counter", false) and act.kind in ["strike", "dodge"]:
+			var c := _counter_target()
+			if c:
+				_counter(c)
+				return
+		if fists and ctl.fire and act.kind == "strike":
+			_queued = true
 		return
+	if ctl.get("dodge", false) and _dodge_cd <= 0.0 and stamina > 10.0:
+		_dodge()
+		return
+	if ctl.takedown and target_guard:
+		_do_takedown(target_guard, takedown_kind)
+		return
+	if fists and ctl.get("counter", false):
+		var c := _counter_target()
+		if c:
+			_counter(c)
+			return
 	if weapon == "pistol":
 		if ctl.reload and reloading <= 0.0 and mag < mag_size and reserve > 0:
 			_start_reload()
-		if ctl.fire and reloading <= 0.0 and fire_cd <= 0.0 and takedown_t <= 0.0:
+		if ctl.fire and reloading <= 0.0 and fire_cd <= 0.0:
 			if mag <= 0:
 				Game.play3d("empty", global_position, -6.0)
 				fire_cd = 0.25
@@ -339,9 +406,8 @@ func _combat(_delta: float) -> void:
 					_start_reload()
 			else:
 				_fire()
-	else:
-		if ctl.fire and punch_t <= 0.0 and takedown_t <= 0.0 and stamina > 8.0:
-			_punch()
+	elif ctl.fire and stamina > 6.0:
+		_strike(_pick_target())
 
 
 func _start_reload() -> void:
@@ -406,106 +472,339 @@ func _fire() -> void:
 	changed.emit()
 
 
-func _punch() -> void:
-	if combo_t <= 0.0:
-		combo = 0
-	var kinds := ["Punch_Jab", "Punch_Cross", "Melee_Hook"]
-	punch_kind = ["jab", "cross", "hook"][combo]
-	var n: String = kinds[combo]
-	var hit_time := 0.0
-	if punch_kind == "hook":
-		var len := anim.full_once(n)
-		punch_t = 0.62
-		hit_time = 0.62 - 0.28
-		len = len
-	else:
-		anim.upper_once(n)
-		punch_t = 0.42 if punch_kind == "jab" else 0.5
-		hit_time = punch_t - (0.14 if punch_kind == "jab" else 0.2)
-	punch_hit_at = hit_time
-	combo = (combo + 1) % 3
-	combo_t = 0.9
-	stamina -= 8.0
-	Game.play3d("whoosh", global_position + Vector3(0, 1.4, 0), -12.0, 0.15)
+func in_takedown() -> bool:
+	return act.get("kind", "") in ["takedown", "paired"]
 
 
-func _punch_connect() -> void:
-	var reach := 1.75 if punch_kind != "hook" else 1.95
+func combo_ready() -> bool:
+	return combo_hits - _combo_spent >= COMBO_TAKEDOWN
+
+
+func _enemy_near(r: float) -> bool:
+	if arena:
+		return true
+	for g in get_tree().get_nodes_in_group("guards"):
+		if not g.is_down and g.state == Guard.ALERT and g.global_position.distance_to(global_position) < r:
+			return true
+	return false
+
+
+func _flat_to(n: Node3D) -> Vector3:
+	var to := n.global_position - global_position
+	to.y = 0
+	return to
+
+
+## Where the player is pushing, or where the camera looks.
+func _input_dir() -> Vector3:
+	var m: Vector2 = ctl.move
+	if m.length() > 0.3:
+		return (Basis(Vector3.UP, cam_yaw) * Vector3(m.x, 0, -m.y)).normalized()
+	return -Basis(Vector3.UP, cam_yaw).z
+
+
+func _clear_line(g: Node3D) -> bool:
+	var q := PhysicsRayQueryParameters3D.create(global_position + Vector3(0, 1.2, 0), g.global_position + Vector3(0, 1.2, 0), 1)
+	return get_world_3d().direct_space_state.intersect_ray(q).is_empty()
+
+
+## The enemy a strike goes to: close, and in the direction you push.
+func _pick_target() -> Guard:
+	var want := _input_dir()
 	var best: Guard = null
-	var bd := 99.0
+	var bs := 1e9
 	for g in get_tree().get_nodes_in_group("guards"):
 		if g.is_down:
 			continue
-		var to: Vector3 = g.global_position - global_position
-		to.y = 0
+		var to := _flat_to(g)
 		var d := to.length()
-		if d > reach or d < 0.01:
+		if d > REACH or d < 0.01:
 			continue
-		if forward().dot(to / d) < 0.35:
+		var ang := want.angle_to(to / d)
+		if ang > 1.25 and d > 1.6:
 			continue
-		if d < bd:
-			bd = d
+		if d > 1.6 and not _clear_line(g):
+			continue
+		var score := d + ang * 2.2
+		if score < bs:
+			bs = score
 			best = g
-	if best == null:
-		return
-	var dmg := {"jab": 14.0, "cross": 20.0, "hook": 34.0}[punch_kind] as float
-	if Game.has_perk("iron_fists"):
-		dmg *= 1.4
-	best.take_punch(dmg, self, punch_kind == "hook")
-	Game.play3d("punch_heavy" if punch_kind == "hook" else "punch", best.chest_pos(), 0.0, 0.1)
-	Game.make_noise(global_position, 9.0, "fight")
-	shake = 0.35 if punch_kind == "hook" else 0.18
-	if not Game.test_mode:
-		# hit-stop: a tiny freeze that sells the impact
-		Engine.time_scale = 0.05
-		get_tree().create_timer(0.055, true, false, true).timeout.connect(func(): Engine.time_scale = 1.0)
+	return best
 
 
-func _takedown_target() -> Guard:
-	if takedown_t > 0.0 or punch_t > 0.0:
-		return null
-	var reach := 2.6 if Game.has_perk("quick_hands") else 2.1
-	var side := -0.1 if Game.has_perk("quick_hands") else 0.25
+func _counter_target() -> Guard:
 	var best: Guard = null
-	var bd := 99.0
+	var bd := 3.2
 	for g in get_tree().get_nodes_in_group("guards"):
-		if g.is_down:
+		if not g.counterable():
 			continue
-		var to: Vector3 = global_position - g.global_position
-		to.y = 0
-		var d := to.length()
-		if d > reach:
-			continue
-		var staggered: bool = g.stagger_t > 0.0
-		var behind: bool = g.forward().dot(to.normalized()) < -side
-		if not (staggered or (behind and g.state != Guard.ALERT)):
-			continue
+		var d := _flat_to(g).length()
 		if d < bd:
 			bd = d
 			best = g
 	return best
 
 
-func _do_takedown(g: Guard) -> void:
-	takedown_t = 1.0
-	var behind := g.global_position - g.forward() * 0.85
-	global_position = Vector3(behind.x, global_position.y, behind.z)
-	face_dir(g.global_position - global_position, 1.0, 100.0)
-	anim.full_once("Melee_Hook")
-	g.taken_down(self)
-	stats.takedowns += 1
-	Game.play3d("takedown", g.head_pos(), 0.0, 0.05)
-	Game.play3d("punch_heavy", g.head_pos(), 2.0, 0.05)
+## Start a move. The root follows the move's own "move" channel plus a lunge that puts the
+## blow on the target at the hit time.
+func _begin(anim_name: String, kind: String, g: Guard, hit: float, len: float, contact := 1.0, speed := 1.0) -> void:
+	var md: Dictionary = Moves.all().get(anim_name, {})
+	var yaw := rotation.y
+	if g:
+		var to := _flat_to(g)
+		if to.length() > 0.01:
+			yaw = atan2(-to.x, -to.z)
+	rotation.y = lerp_angle(rotation.y, yaw, 0.6)
+	act = {"name": anim_name, "kind": kind, "target": g, "t": 0.0, "hit": hit, "len": len, "contact": contact,
+		"speed": speed, "yaw": yaw, "start": global_position, "extra": 0.0, "done": false, "md": md}
+	if g and kind != "paired":
+		var base := PoseAnim.sample(md, hit * speed, "move").z if not md.is_empty() else 0.0
+		act.extra = clampf(_flat_to(g).length() - contact - base, -0.4, REACH)
+	_move = Vector3.ZERO
+	anim.full_once(anim_name, speed)
+
+
+func _act_step(delta: float) -> void:
+	act.t += delta
+	var t: float = act.t
+	var g = act.target
+	if g != null and not is_instance_valid(g):
+		g = null
+	var want: Vector3 = act.start
+	if act.kind == "dodge":
+		var u := clampf(t / 0.5, 0.0, 1.0)
+		want = act.start + act.dir * 3.0 * (1.0 - (1.0 - u) * (1.0 - u))
+	elif act.kind == "paired":
+		# a quick step in behind them, then stand still for the rest of the move
+		want = act.start.lerp(act.dest, smoothstep(0.0, 1.0, clampf(t / 0.16, 0.0, 1.0))) if t <= 0.2 else global_position
+	else:
+		var off := Vector3.ZERO
+		if not act.md.is_empty():
+			off = PoseAnim.sample(act.md, t * act.speed, "move")
+		var extra: float = act.extra * smoothstep(0.0, 1.0, clampf(t / act.hit, 0.0, 1.0)) if act.hit > 0.0 else 0.0
+		want = act.start + Basis(Vector3.UP, act.yaw) * Vector3(-off.x, 0, -(off.z + extra))
+	var v := (want - global_position) / maxf(delta, 0.001)
+	velocity = Vector3(v.x, 0.0 if is_on_floor() else velocity.y - 9.8 * delta, v.z)
+	move_and_slide()
+	if act.kind == "paired":
+		rotation.y = act.yaw
+	elif g and t < act.hit:
+		face_dir(_flat_to(g), delta, 22.0)
+	if act.hit > 0.0 and t >= act.hit and not act.done:
+		act.done = true
+		_act_hit()
+	if act.is_empty():
+		return
+	# the next strike cuts in as soon as this one has landed
+	if act.kind == "strike" and act.done and _queued and t >= act.hit + 0.05:
+		_queued = false
+		act = {}
+		_strike(_pick_target())
+		return
+	if t >= act.len:
+		_end_act()
+
+
+func _end_act() -> void:
+	act = {}
+	_queued = false
+	anim.stop_full()
+	velocity = Vector3.ZERO
+
+
+func _strike(g: Guard) -> void:
+	if combo_clock <= 0.0:
+		_strike_i = 0
+	var s: Dictionary = STRIKES[CHAIN[_strike_i % CHAIN.size()]]
+	if g and _flat_to(g).length() > 2.8:
+		s = STRIKES[4 if _strike_i % 2 == 0 else 5]   # a long gap is covered with a kick
+	_strike_i += 1
+	stamina -= 6.0
+	_begin(s.anim, "strike", g, s.hit, s.len, s.get("contact", 1.0), s.get("speed", 1.0))
+	act.dmg = s.dmg
+	act.heavy = s.get("heavy", false)
+	Game.play3d("whoosh", global_position + Vector3(0, 1.4, 0), -12.0, 0.15)
+
+
+func _counter(g: Guard) -> void:
+	g.countered()
+	_begin("F_Counter", "counter", g, 0.3, 0.6, 0.85)
+	act.dmg = 30.0
+	act.heavy = true
+	invuln = 0.5
+	Game.play3d("punch", chest_pos(), -10.0, 0.1)
+
+
+func _dodge() -> void:
+	var dir := _input_dir() if ctl.move.length() > 0.3 else -forward()
+	var yaw := atan2(-dir.x, -dir.z)
+	rotation.y = yaw
+	act = {"name": "Roll", "kind": "dodge", "target": null, "t": 0.0, "hit": -1.0, "len": 0.62, "yaw": yaw,
+		"start": global_position, "dir": dir, "done": true, "md": {}}
+	anim.full_once("Roll", 1.7)
+	invuln = 0.5
+	_dodge_cd = 0.3
+	stamina -= 10.0
+	Game.play3d("whoosh", global_position + Vector3(0, 0.6, 0), -14.0, 0.15)
+
+
+func _act_hit() -> void:
+	var g = act.target
+	if g != null and not is_instance_valid(g):
+		g = null
+	match act.kind:
+		"strike", "counter":
+			if g == null or g.is_down:
+				g = _nearest_in_front(1.9)
+			if g == null or _flat_to(g).length() > act.contact + 0.75:
+				return
+			var dmg: float = act.dmg * (1.4 if Game.has_perk("iron_fists") else 1.0)
+			g.take_punch(dmg, self, act.heavy)
+			combo_hits += 1
+			combo_clock = 2.5
+			best_combo = maxi(best_combo, combo_hits)
+			Game.play3d("punch_heavy" if act.heavy else "punch", g.chest_pos(), 0.0, 0.1)
+			Game.make_noise(global_position, 9.0, "fight")
+			shake = 0.32 if act.heavy else 0.18
+			_hit_stop(0.06 if act.heavy else 0.045)
+			changed.emit()
+		"takedown":
+			if g and not g.is_down:
+				g.knocked_out_by(self, act.fall, act.push)
+			_takedown_fx(g)
+		"paired":
+			_takedown_fx(g)
+
+
+func _nearest_in_front(reach: float) -> Guard:
+	var best: Guard = null
+	var bd := reach
+	for g in get_tree().get_nodes_in_group("guards"):
+		if g.is_down:
+			continue
+		var to := _flat_to(g)
+		var d := to.length()
+		if d < bd and d > 0.01 and forward().dot(to / d) > 0.3:
+			bd = d
+			best = g
+	return best
+
+
+## A tiny freeze on contact that sells the impact.
+func _hit_stop(secs: float) -> void:
+	if Game.test_mode:
+		return
+	Engine.time_scale = 0.05
+	get_tree().create_timer(secs, true, false, true).timeout.connect(func(): Engine.time_scale = 1.0)
+
+
+func _takedown_fx(g) -> void:
+	var at: Vector3 = g.head_pos() if g else global_position + Vector3(0, 1.5, 0)
+	Game.play3d("takedown", at, 0.0, 0.05)
+	Game.play3d("punch_heavy", at, 2.0, 0.05)
 	Game.make_noise(global_position, 2.5, "takedown")
-	Game.slowmo(0.3, 0.45)
-	fov_kick = -10.0
-	shake = 0.3
+	Game.slowmo(0.3, 0.4)
+	fov_kick = -9.0
+	shake = 0.4
 	if main:
-		main.flash(0.25)
+		main.flash(0.2)
+
+
+## Who F would take down right now, and how (takedown_kind):
+## air (sprinting at them), behind (unaware, from behind), front (dazed, or a 5-hit combo),
+## whip (any of those with the pistol out).
+func _takedown_target() -> Guard:
+	takedown_kind = ""
+	if not act.is_empty():
+		return null
+	var hs := Vector2(velocity.x, velocity.z).length()
+	var guards := get_tree().get_nodes_in_group("guards")
+	if hs > 4.8 and weapon == "fists" and not crouched:
+		var best: Guard = null
+		var bd := 4.8
+		for g in guards:
+			if g.is_down:
+				continue
+			var to := _flat_to(g)
+			var d := to.length()
+			if d < bd and d > 0.5 and forward().dot(to / d) > 0.8 and _clear_line(g):
+				bd = d
+				best = g
+		if best:
+			takedown_kind = "air"
+			return best
+	var reach := 2.6 if Game.has_perk("quick_hands") else 2.1
+	var side := -0.1 if Game.has_perk("quick_hands") else 0.25
+	var pick: Guard = null
+	var kind := ""
+	var bd2 := 99.0
+	for g in guards:
+		if g.is_down:
+			continue
+		var to: Vector3 = global_position - g.global_position
+		to.y = 0
+		var d := to.length()
+		var k := ""
+		# from behind: an unaware guard, or in the arena anyone who turns their back
+		if d <= reach and g.forward().dot(to.normalized()) < -side and (g.state != Guard.ALERT or g.brawl) and g.swing_t < 0.0:
+			k = "behind"
+		elif d <= reach + 0.4 and g.stagger_t > 0.0:
+			k = "front"
+		elif d <= 3.5 and combo_ready():
+			k = "front"
+		if k == "":
+			continue
+		# from behind beats the rest; then the closest
+		var score := d - (10.0 if k == "behind" else 0.0)
+		if score < bd2:
+			bd2 = score
+			pick = g
+			kind = k
+	if pick and weapon == "pistol":
+		kind = "whip"
+	takedown_kind = kind
+	return pick
+
+
+func _do_takedown(g: Guard, kind: String) -> void:
+	stats.takedowns += 1
+	_queued = false
+	var key := "ko"
+	match kind:
+		"air":
+			key = "superman" if _air_flip else "flykick"
+			_air_flip = not _air_flip
+		"behind":
+			key = "backbreaker" if _td_flip else "slam"
+			_td_flip = not _td_flip
+		"whip":
+			key = "whip"
+	if kind == "front" and g.stagger_t <= 0.0:
+		_combo_spent = combo_hits
+	var td: Dictionary = TAKEDOWNS[key]
+	if td.has("victim"):
+		# stand right behind them, facing the way they face; both play their half
+		var dest := g.global_position - g.forward() * 0.45
+		dest.y = global_position.y
+		act = {"name": td.anim, "kind": "paired", "target": g, "t": 0.0, "hit": td.hit, "len": td.len,
+			"yaw": g.rotation.y, "start": global_position, "dest": dest, "done": false, "md": {}}
+		rotation.y = g.rotation.y
+		g.paired_down(self, td.victim, dest, g.rotation.y)
+		anim.full_once(td.anim)
+	else:
+		g.held(td.hit + 0.2)
+		_begin(td.anim, "takedown", g, td.hit, td.len, td.contact)
+		act.fall = td.fall
+		act.push = td.push
+	invuln = 0.4
+	Game.play3d("whoosh", global_position + Vector3(0, 1.3, 0), -10.0, 0.1)
+	changed.emit()
 
 
 func take_hit(dmg: float, from: Vector3, melee: bool) -> void:
 	if is_down:
+		return
+	if melee and invuln > 0.0:
 		return
 	if melee and blocking:
 		dmg *= 0.2
@@ -517,7 +816,13 @@ func take_hit(dmg: float, from: Vector3, melee: bool) -> void:
 					g.stagger(0.9)
 	else:
 		Game.play3d("hurt", chest_pos(), -2.0)
-		if melee and anim.full_busy <= 0.0:
+		combo_hits = 0
+		_combo_spent = 0
+		combo_clock = 0.0
+		if act.get("kind", "") in ["strike", "counter"]:
+			act = {}
+			_queued = false
+		if melee and act.is_empty():
 			anim.full_once("Hit_Chest")
 	hp -= dmg
 	stats.damage += dmg
@@ -528,6 +833,8 @@ func take_hit(dmg: float, from: Vector3, melee: bool) -> void:
 	if hp <= 0.0:
 		hp = 0.0
 		is_down = true
+		act = {}
+		anim.stop_full()
 		anim.down("Death01")
 		set_collision_down()
 		if main:
@@ -540,11 +847,12 @@ func take_hit(dmg: float, from: Vector3, melee: bool) -> void:
 func _interact(delta: float) -> void:
 	prompt = ""
 	if target_guard:
-		prompt = "F  Takedown"
+		prompt = "F  " + {"air": "Superman punch" if _air_flip else "Flying kick", "whip": "Pistol whip",
+			"front": "Knockout", "behind": "Takedown"}.get(takedown_kind, "Takedown")
 	var held: bool = ctl.interact
 	# loot ammo from a downed guard
 	for g in get_tree().get_nodes_in_group("guards"):
-		if g.is_down and not g.looted and g.global_position.distance_to(global_position) < 1.6:
+		if g.is_down and not g.looted and not g.brawl and g.body_pos().distance_to(global_position) < 1.6:
 			prompt = "E  Take ammo"
 			if held:
 				g.looted = true
