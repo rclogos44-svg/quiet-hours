@@ -5,6 +5,7 @@ extends Node3D
 
 const T := "res://assets/tex/"
 
+const MOON := 0.55            # moonlight; a little brighter so the dark stays readable
 var lights: Array = []          # [{pos, range, energy, dir, cos}] for stealth visibility
 var beams: Array = []           # [{from, to, near_fade}] visible light beams, for tests
 var patrols: Dictionary = {}    # name -> {points, idle_anim, wait}
@@ -325,9 +326,9 @@ func _environment() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.32, 0.38, 0.5)
-	env.ambient_light_energy = 0.55
+	env.ambient_light_energy = 0.8
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 1.3
+	env.tonemap_exposure = 1.45
 	env.tonemap_white = 6.0
 	env.glow_enabled = true
 	env.glow_intensity = 0.55
@@ -335,7 +336,7 @@ func _environment() -> void:
 	env.glow_hdr_threshold = 1.1
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.11, 0.12, 0.15)
+	env.fog_light_color = Color(0.14, 0.155, 0.19)
 	env.fog_density = 0.018
 	env.fog_sky_affect = 0.6
 	env.adjustment_enabled = true
@@ -346,7 +347,7 @@ func _environment() -> void:
 	add_child(we)
 	var moon := DirectionalLight3D.new()
 	moon.light_color = Color(0.55, 0.65, 0.9)
-	moon.light_energy = 0.38
+	moon.light_energy = MOON
 	moon.rotation_degrees = Vector3(-52, -35, 0)
 	moon.shadow_enabled = true
 	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS

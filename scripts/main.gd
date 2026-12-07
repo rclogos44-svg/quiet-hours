@@ -76,7 +76,7 @@ func _weather(delta: float) -> void:
 	if _moon:
 		_lightning = maxf(0.0, _lightning - delta * 3.0)
 		var flick := _lightning * (0.6 + 0.4 * sin(Time.get_ticks_msec() * 0.06))
-		_moon.light_energy = 0.38 + flick * 2.5
+		_moon.light_energy = Level.MOON + flick * 2.5
 
 
 func _unhandled_input(e: InputEvent) -> void:
