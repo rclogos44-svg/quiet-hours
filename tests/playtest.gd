@@ -169,7 +169,8 @@ func _run() -> void:
 	p.ctl.move = Vector2(0, 1)
 	await secs(1.0)
 	var cd := p.global_position.distance_to(a)
-	check(cd > 1.0 and cd < 2.2, "crouch-walk is slow (%.2f m/s)" % cd)
+	# owner, 2026-12-07: "make it so you move quicker while crouched" (was 1.6 m/s, now 2.4)
+	check(cd > 1.9 and cd < 3.1, "crouch-walk is brisk but under a jog (%.2f m in 1 s)" % cd)
 	p.ctl.sprint = true
 	await frames(3)
 	check(not p.crouched, "sprinting stands you up")

@@ -44,6 +44,12 @@ func tap(key: String) -> void:
 
 
 func put(a: Node3D, pos: Vector3, look_at := Vector3.INF) -> void:
+	# a move under way would carry them back to where it started
+	if a is Player:
+		a.act = {}
+		a.anim.stop_full(0.0)
+	if a is Guard:
+		a._motion = {}
 	a.global_position = pos
 	a.velocity = Vector3.ZERO
 	if look_at != Vector3.INF:
@@ -217,6 +223,7 @@ func _run() -> void:
 	await wait_act_done()
 	check(p.combo_ready(), "a 5-hit combo opens a takedown")
 	g1.stagger_t = 0.0
+	g1.dazed_t = 0.0
 	g1.hp = 60.0
 	put(g1, g1.global_position, p.global_position)
 	await frames(2)
@@ -238,7 +245,7 @@ func _run() -> void:
 	put(gs, Vector3(0, 0, -1.5), Vector3(0, 0, 0))
 	gs.stagger_t = 0.0
 	gs.punch_cd = 99.0
-	gs._start_swing()
+	gs._start_attack("E_Swing")
 	await secs(0.3)
 	check(gs.counterable(), "a wind-up opens the counter window (bolt shows)")
 	var php := p.hp
@@ -257,7 +264,7 @@ func _run() -> void:
 	p.hp = 100.0
 	p.combo_hits = 3
 	p.combo_clock = 2.0
-	gs._start_swing()
+	gs._start_attack("E_Swing")
 	await secs(1.0)
 	check(p.hp < 100.0 and p.hp > 80.0, "an unread swing lands (hp %.0f)" % p.hp)
 	check(p.combo_hits == 0, "getting hit breaks the combo")
@@ -267,7 +274,7 @@ func _run() -> void:
 	put(gs, Vector3(0, 0, -1.5), Vector3(0, 0, 0))
 	p.ctl.aim = true
 	await frames(2)
-	gs._start_swing()
+	gs._start_attack("E_Swing")
 	await secs(1.0)
 	p.ctl.aim = false
 	check(p.hp >= 96.0 and p.hp < 100.0, "holding RMB blocks most of a swing (hp %.0f)" % p.hp)
@@ -276,7 +283,7 @@ func _run() -> void:
 	gs.stagger_t = 0.0
 	put(gs, Vector3(0, 0, -1.5), Vector3(0, 0, 0))
 	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
-	gs._start_swing()
+	gs._start_attack("E_Swing")
 	await secs(0.45)
 	var pos0 := p.global_position
 	p.ctl.move = Vector2(1, 0)
@@ -365,6 +372,275 @@ func _run() -> void:
 	p.ctl.weapon = ""
 	p.no_guns = true
 
+	# --- footwork: the loops step and drag without the planted foot sliding
+	var dirs := {"Fight_Fwd": Vector3(0, 0, 1), "Fight_Back": Vector3(0, 0, -1), "Fight_Left": Vector3(1, 0, 0), "Fight_Right": Vector3(-1, 0, 0)}
+	for fw in dirs:
+		var dir: Vector3 = dirs[fw]
+		var md: Dictionary = moves[fw]
+		check(lib.get_animation(fw).loop_mode == Animation.LOOP_LINEAR, "%s loops" % fw)
+		var slide := 0.0
+		var lifted := {"foot_l": false, "foot_r": false}
+		for f in ["foot_l", "foot_r"]:
+			var anchor := Vector3.INF
+			var t := 0.0
+			while t <= md.len:
+				var at: Vector3 = PoseAnim.pose_at(md, t).ik[f]
+				var world := at + dir * Moves.SHUFFLE_SPEED * t
+				if at.y <= Moves.STANCE.ik[f].y + 0.004:
+					if anchor == Vector3.INF:
+						anchor = world
+					slide = maxf(slide, Vector2(world.x - anchor.x, world.z - anchor.z).length())
+				else:
+					lifted[f] = true
+					anchor = Vector3.INF
+				t += 1.0 / 60.0
+		check(slide < 0.03, "%s: a planted foot stays put (slides %.3f m)" % [fw, slide])
+		check(lifted.foot_l and lifted.foot_r, "%s: both feet step" % fw)
+	# every strike and reaction starts from the stance and comes back to it
+	for mv in ["F_Jab", "F_Cross", "F_HookL", "F_Uppercut", "R_Face", "R_HeadL", "R_HeadR", "R_Body", "R_Stagger", "R_Uppercut", "E_Jab"]:
+		var md: Dictionary = moves[mv]
+		var a0: Dictionary = PoseAnim.pose_at(md, 0.0)
+		var a1: Dictionary = PoseAnim.pose_at(md, md.len)
+		var off := 0.0
+		for limb in ["hand_l", "hand_r", "foot_l", "foot_r"]:
+			off = maxf(off, (a0.ik[limb] as Vector3).distance_to(Moves.STANCE.ik[limb]))
+			off = maxf(off, (a1.ik[limb] as Vector3).distance_to(Moves.STANCE.ik[limb]))
+		check(off < 0.005, "%s starts and ends in the stance (%.3f m off)" % [mv, off])
+
+	# --- squared up: you face the one you fight and step around them, so do they
+	one = await only([Vector3(0, 0, -3)])
+	var gf: Guard = one[0]
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+	p.cam_yaw = 0.0
+	p.ctl.move = Vector2(1, 0)
+	await secs(1.0)
+	var to_f := gf.global_position - p.global_position
+	to_f.y = 0
+	check(p.footwork and p.lock_guard == gf, "with a fighter close you square up to them")
+	check(p.forward().dot(to_f.normalized()) > 0.95, "strafing keeps you facing them")
+	var lat: Vector2 = p.anim.get("parameters/a_Fight/blend_position")
+	check(lat.x > 0.6 and lat.x > absf(lat.y) * 1.5, "moving sideways plays the side step (blend %.2f, %.2f)" % [lat.x, lat.y])
+	check(p.anim.get("parameters/loco/current_state") == "Fight", "the fight footwork is playing")
+	p.ctl.move = Vector2.ZERO
+	gf.stagger_t = 0.0
+	put(gf, Vector3(0, 0, -3), p.global_position)
+	await secs(1.5)
+	var gb2: Vector2 = gf.anim.get("parameters/a_Fight/blend_position")
+	check(gf.anim.get("parameters/loco/current_state") == "Fight" and absf(gb2.x) > 0.5, "circling fighters side-step around you (blend %.2f, %.2f)" % [gb2.x, gb2.y])
+	gf.stagger_t = 99.0
+
+	# --- a blow moves the one it lands on: a reaction that fits it and a push, never a jump
+	gf.hp = 500.0
+	gf.max_hp = 500.0
+	for blow in [["F_Jab", "R_Face", 0.1, 0.45], ["F_FrontKick", "R_Body", 0.3, 0.9]]:
+		put(gf, Vector3(0, 0, -1.0), Vector3(0, 0, 5))
+		put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+		gf._clean_hits.clear()
+		var at0 := gf.global_position
+		p._begin(blow[0], "strike", gf, 0.12 if blow[0] == "F_Jab" else 0.32, 0.6, 0.95 if blow[0] == "F_Jab" else 1.1)
+		p.act.dmg = 10.0
+		p.act.heavy = blow[0] != "F_Jab"
+		p.act.react = blow[1]
+		var jump := 0.0
+		var last := gf.global_position
+		var saw := ""
+		var hit_seen := false
+		for i in 90:
+			await frames(1)
+			jump = maxf(jump, gf.global_position.distance_to(last))
+			last = gf.global_position
+			if gf.anim.playing() != "" and saw == "":
+				saw = gf.anim.playing()
+			hit_seen = hit_seen or not gf._motion.is_empty()
+			if hit_seen and gf._motion.is_empty():
+				break
+		var pushed := Vector2(gf.global_position.x - at0.x, gf.global_position.z - at0.z).length()
+		check(saw == blow[1], "%s: they react with %s (%s)" % [blow[0], blow[1], saw])
+		check(pushed > blow[2] and pushed < blow[3], "%s: the blow pushes them back (%.2f m)" % [blow[0], pushed])
+		check(jump < 0.1, "%s: no jump in their position (%.3f m in a frame)" % [blow[0], jump])
+		await wait_act_done()
+
+	# --- a chain flows: no pop in the hands from one blow to the next
+	put(gf, Vector3(0, 0, -1.6), Vector3(0, 0, 5))
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+	gf.guard_t = 0.0
+	var hb := p.skel.find_bone("hand_l")
+	var prev := Vector3.INF
+	var pop := 0.0
+	var pop_at := ""
+	await secs(0.5)
+	for i in 4:
+		p.ctl.fire = true
+		for k in 15:
+			await frames(1)
+			p.ctl.fire = false
+			# in the skeleton's own frame: turning toward the target is steering, not a pop
+			var hp3: Vector3 = p.skel.get_bone_global_pose(hb).origin
+			if prev != Vector3.INF and hp3.distance_to(prev) > pop:
+				pop = hp3.distance_to(prev)
+				pop_at = "strike %d frame %d %s t=%.2f" % [i, k, p.act.get("name", "-"), p.act.get("t", -1.0)]
+			prev = hp3
+	notes.append("biggest hand step in a chain: %.3f m (%s)" % [pop, pop_at])
+	check(pop < 0.13, "a chain flows without a pop in the hands (%.3f m in a frame)" % pop)
+	await wait_act_done()
+
+	# --- spam does not win: they cover up, punch back, and mashing throws you off
+	put(gf, Vector3(0, 0, -1.4), Vector3(0, 0, 5))
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+	gf._clean_hits.clear()
+	gf.guard_t = 0.0
+	for i in 3:
+		gf.take_punch(5.0, p, false, "R_Face")
+		await frames(2)
+	check(gf.guard_t > 0.0, "three clean light blows and they cover up")
+	var hpg := gf.hp
+	var clean := gf.take_punch(10.0, p, false, "R_Face")
+	check(not clean and hpg - gf.hp <= 2.01, "a light blow on the cover is blocked (%.1f taken)" % (hpg - gf.hp))
+	gf.stagger_t = 0.0
+	gf.punch_cd = 99.0
+	put(gf, Vector3(0, 0, -1.4), Vector3(0, 0, 5))
+	var riposte := false
+	for i in 60:
+		await frames(1)
+		riposte = riposte or gf.atk == "E_Jab"
+	check(riposte, "after blocking they punch straight back")
+	await secs(1.0)
+	await wait_act_done()
+	put(gf, Vector3(0, 0, -1.4), Vector3(0, 0, 5))
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+	gf.guard_t = 1.0
+	gf.take_punch(10.0, p, true, "R_Uppercut")
+	check(gf.guard_t <= 0.0 and gf.dazed_t > 0.0, "a heavy blow breaks the cover and rocks them")
+	await frames(2)
+	p.target_guard = p._takedown_target()
+	check(p.takedown_kind == "front", "a rocked fighter can be knocked out (%s)" % p.takedown_kind)
+	await secs(1.5)
+
+	# a light blow does not stop a swing that is already coming
+	put(gf, Vector3(0, 0, -1.4), Vector3(0, 0, 5))
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+	p.hp = 100.0
+	gf.stagger_t = 0.0
+	gf.guard_t = 0.0
+	gf._clean_hits.clear()
+	gf._start_attack("E_Swing")
+	await secs(0.66)
+	gf.take_punch(5.0, p, false, "R_Face")
+	check(gf.swing_t >= 0.0, "a committed swing carries through a jab")
+	await secs(0.3)
+	check(p.hp < 100.0, "and it still lands")
+	check(p.act.get("kind", "") == "hurt" and p.act.get("name", "") == "R_Stagger", "a haymaker staggers you (%s)" % p.act.get("name", ""))
+	var pp0 := p.global_position
+	await wait_act_done()
+	var pback := Vector2(p.global_position.x - pp0.x, p.global_position.z - pp0.z).length()
+	check(pback > 0.15 and pback < 0.8, "the blow pushes you back (%.2f m)" % pback)
+	gf.stagger_t = 99.0
+	gf.punch_cd = 99.0
+
+	# mashing: presses far faster than the blows lose the rhythm
+	put(gf, Vector3(0, 0, -1.4), Vector3(0, 0, 5))
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+	p.hp = 100.0
+	var f0 := p.fumbles
+	for i in 8:
+		await tap("fire")
+		await frames(3)
+	await wait_act_done()
+	check(p.fumbles > f0, "mashing fumbles the chain")
+	check(p.combo_hits == 0, "a fumble loses the combo")
+	put(gf, Vector3(0, 0, -1.4), Vector3(0, 0, 5))
+	f0 = p.fumbles
+	for i in 5:
+		await tap("fire")
+		await secs(0.3)
+	check(p.fumbles == f0, "pressing in time with the blows never fumbles")
+	await wait_act_done()
+
+	# --- a crowd is a real threat: from wave 3 three can come at once, and they land
+	var crowd2 := await only([Vector3(2, 0, -3), Vector3(-2, 0, -3), Vector3(0, 0, 3), Vector3(3, 0, 1)])
+	Guard.max_attackers = 3
+	for g in crowd2:
+		g.stagger_t = 0.0
+		g.punch_cd = 0.0
+	put(p, Vector3(0, 0, 0))
+	p.hp = 9999.0
+	p.max_hp = 9999.0
+	var most3 := 0
+	var n_hits := 0
+	var hp_last := p.hp
+	var t3 := 0.0
+	while t3 < 8.0:
+		var n_sw := 0
+		for g in crowd2:
+			if g.swing_t >= 0.0:
+				n_sw += 1
+		most3 = maxi(most3, n_sw)
+		if p.hp < hp_last:
+			n_hits += 1
+		hp_last = p.hp
+		await frames(1)
+		t3 += 1.0 / 60.0
+	check(most3 == 3, "three can attack at once in later waves (most %d)" % most3)
+	check(n_hits >= 6, "standing still in a crowd gets you hit often (%d hits in 8 s)" % n_hits)
+	notes.append("crowd of 4, 3 at once: %d hits on an idle player in 8 s" % n_hits)
+	Guard.max_attackers = 2
+	p.max_hp = 100.0
+	p.hp = 100.0
+
+	# bug (browser playtest): a fighter circling behind you stood in the camera and filled the screen
+	var cam_g: Array = await only([Vector3(0, 0, 0)])
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+	p.cam_yaw = 0.0
+	await frames(5)
+	var cpos := p.cam.global_position
+	put(cam_g[0], Vector3(cpos.x, 0, cpos.z), p.global_position)
+	cam_g[0].stagger_t = 0.0
+	cam_g[0].punch_cd = 99.0
+	await secs(1.5)
+	var cd2 := Vector2(cam_g[0].global_position.x - p.cam.global_position.x, cam_g[0].global_position.z - p.cam.global_position.z).length()
+	check(cd2 > 1.2, "fighters keep out of the camera's spot (%.2f m from it)" % cd2)
+
+	# --- the gun: the body turns to the aim before a shot, so it never fires the other way
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, 5))
+	p.no_guns = false
+	p.ctl.weapon = "pistol"
+	await frames(2)
+	p.ctl.weapon = ""
+	await only([Vector3(30, 0, 30)])
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, 5))
+	p.cam_yaw = 0.0
+	p.mag = 12
+	var shots0: int = p.stats.shots
+	await tap("fire")
+	var tw := 0.0
+	while p.stats.shots == shots0 and tw < 0.5:
+		await frames(1)
+		tw += 1.0 / 60.0
+	check(p.stats.shots == shots0 + 1, "a hip shot goes off (after %.2f s)" % tw)
+	check(p.last_shot_facing > 0.93, "the body faced the shot when it went off (%.2f)" % p.last_shot_facing)
+	await secs(0.4)
+	check(p.forward().dot(Vector3(0, 0, -1)) > 0.95, "and keeps facing where it shot")
+	p.ctl.weapon = "fists"
+	await frames(2)
+	p.ctl.weapon = ""
+	p.no_guns = true
+
+	# --- crouching moves at a fair pace now
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+	p.ctl.crouch = true
+	await frames(1)
+	p.ctl.crouch = false
+	p.ctl.move = Vector2(0, 1)
+	await secs(0.6)
+	var c0 := p.global_position
+	await secs(1.0)
+	p.ctl.move = Vector2.ZERO
+	var cspeed := Vector2(p.global_position.x - c0.x, p.global_position.z - c0.z).length()
+	check(p.crouched and cspeed > 2.1 and cspeed < 2.7, "crouched you move at about 2.4 m/s (%.2f)" % cspeed)
+	p.ctl.crouch = true
+	await frames(1)
+	p.ctl.crouch = false
+
 	# --- waves: clear one and the next comes, bigger, and the bodies are cleared
 	for g in thugs():
 		g.queue_free()
@@ -389,6 +665,9 @@ func _run() -> void:
 		nearest = minf(nearest, flat_dist(p, g))
 	# bug: a fighter could spawn right beside the player and the camera
 	check(nearest > 7.0, "a new wave spawns away from you (nearest %.1f m)" % nearest)
+	main.next_wave()
+	main.next_wave()
+	check(Guard.max_attackers == 3, "from wave 3 up to three attack at once")
 
 	# --- going down in the arena ends the run with a score
 	p.invuln = 0.0

@@ -8,7 +8,9 @@ signal changed
 const WALK := 1.5
 const JOG := 3.5
 const SPRINT := 6.0
-const CROUCH := 1.6
+const CROUCH := 2.4
+const FIGHT_MOVE := 1.8      # footwork speed with an enemy locked
+const LOCK_RANGE := 6.0
 
 var main: Node
 var cam_rig: Node3D
@@ -63,6 +65,13 @@ var prompt := ""
 var target_guard: Node = null
 var stats := {"takedowns": 0, "kills": 0, "ko": 0, "spotted": 0, "shots": 0, "damage": 0.0}
 var _move := Vector3.ZERO
+var lock_guard: Guard = null   # the enemy the body squares up to while fighting
+var footwork := false
+var _presses: Array = []
+var _mash_lock := 0.0
+var fumbles := 0
+var _shot_wait := 0.0
+var last_shot_facing := 1.0      # how well the body faced the shot when it went off (dot)
 
 
 func setup(lvl: Level) -> void:
@@ -163,7 +172,7 @@ func _physics_process(delta: float) -> void:
 		crouched = not crouched
 		_set_crouch(crouched)
 	aiming = ctl.aim and weapon == "pistol" and act.is_empty()
-	blocking = ctl.aim and weapon == "fists" and act.is_empty() and stamina > 5.0
+	blocking = ctl.aim and weapon == "fists" and (act.is_empty() or act.kind == "block") and stamina > 5.0
 	if act.is_empty():
 		_movement(delta)
 	else:
@@ -179,6 +188,7 @@ func _timers(delta: float) -> void:
 	fire_cd -= delta
 	invuln -= delta
 	_dodge_cd -= delta
+	_mash_lock -= delta
 	combo_clock -= delta
 	if combo_clock <= 0.0 and combo_hits > 0:
 		combo_hits = 0
@@ -229,10 +239,15 @@ func _movement(delta: float) -> void:
 	if crouched and ctl.sprint and ctl.move.length() > 0.3:
 		crouched = false
 		_set_crouch(false)
+	var sprinting: bool = ctl.sprint and ctl.move.length() > 0.3
+	lock_guard = _lock_target() if _fighting and weapon == "fists" and not crouched and not sprinting else null
+	footwork = lock_guard != null
 	if crouched:
 		speed = CROUCH * (1.2 if Game.has_perk("soft_steps") else 1.0)
-	elif ctl.walk or aiming or blocking:
-		speed = WALK if not aiming else 2.0
+	elif footwork:
+		speed = FIGHT_MOVE * (0.6 if blocking else 1.0)
+	elif ctl.walk or aiming or blocking or _aim_hold():
+		speed = WALK if not (aiming or _aim_hold()) else 2.0
 	elif ctl.sprint and ctl.move.length() > 0.3:
 		speed = SPRINT
 	var target := dir * speed
@@ -245,7 +260,11 @@ func _movement(delta: float) -> void:
 	var hs := Vector2(velocity.x, velocity.z).length()
 	# where the body faces
 	var aim_dir := -Basis(Vector3.UP, cam_yaw).z
-	if aiming or blocking:
+	if footwork:
+		face_dir(_flat_to(lock_guard), delta, 12.0)
+	elif _shot_wait > 0.0:
+		face_dir(aim_dir, delta, 25.0)
+	elif aiming or blocking or _aim_hold():
 		face_dir(aim_dir, delta, 14.0)
 	elif hs > 0.2:
 		face_dir(Vector3(velocity.x, 0, velocity.z), delta, 10.0)
@@ -269,16 +288,23 @@ func _movement(delta: float) -> void:
 
 func _animate() -> void:
 	if not act.is_empty():
-		anim.loco("Fight_Idle")
-		anim.upper("")
+		anim.footwork(Vector2.ZERO)
+		anim.upper("Fight_Guard" if act.kind == "block" else "")
 		relax_twist()
 		return
 	var hs := Vector2(velocity.x, velocity.z).length()
-	var name := "Fight_Idle" if _fighting and not crouched else "Idle"
+	if footwork and hs < 4.8:
+		# squared up: footwork in the direction of travel, relative to where the body faces
+		var v := Vector3(velocity.x, 0, velocity.z)
+		anim.footwork(Vector2(v.dot(forward().cross(Vector3.UP)), v.dot(forward())))
+		anim.upper("Fight_Guard" if blocking else "")
+		relax_twist()
+		return
+	var name := "Idle"
 	var speed := 1.0
 	if crouched:
 		name = "Crouch_Fwd" if hs > 0.2 else "Crouch_Idle"
-		speed = clampf(hs / 1.4, 0.6, 1.5)
+		speed = clampf(hs / 1.4, 0.6, 1.9)
 	elif hs > 4.8:
 		name = "Sprint"
 		speed = hs / 6.0
@@ -294,15 +320,13 @@ func _animate() -> void:
 		if vd.dot(forward()) < -0.3:
 			speed = -speed
 	anim.loco(name, speed)
-	if aiming or (weapon == "pistol" and (fire_cd > -0.6 or reloading > 0.0)):
+	if aiming or _shot_wait > 0.0 or (weapon == "pistol" and (fire_cd > -0.6 or reloading > 0.0)):
 		anim.upper("Pistol_Aim_Neutral" if reloading <= 0.0 else "Pistol_Idle")
 	elif blocking:
-		anim.upper("Idle_Shield")
-	elif _fighting and hs > 0.2 and not crouched:
-		anim.upper("Fight_Idle")
+		anim.upper("Fight_Guard")
 	else:
 		anim.upper("")
-	if aiming or blocking:
+	if aiming or blocking or _shot_wait > 0.0 or _aim_hold():
 		aim_toward(_aim_vector(), 1.2)
 	else:
 		# look where the camera looks, head mostly
@@ -312,6 +336,17 @@ func _animate() -> void:
 
 func _aim_vector() -> Vector3:
 	return -cam.global_transform.basis.z
+
+
+## Just fired from the hip: keep facing and pointing where the shots go for a moment.
+func _aim_hold() -> bool:
+	return weapon == "pistol" and fire_cd > -0.6
+
+
+## The body (and so the gun) points along the camera's aim, near enough to fire.
+func _facing_aim() -> bool:
+	var a := -Basis(Vector3.UP, cam_yaw).z
+	return forward().dot(a) > cos(0.35)
 
 
 func _camera(delta: float) -> void:
@@ -347,14 +382,23 @@ func _weapon_visuals() -> void:
 ## closes the gap and lands. Hits build a combo. Read a wind-up and press RMB to counter,
 ## hold RMB to block, Space to dodge. F does the takedown that fits the moment.
 
+## Each strike says how the one it lands on reacts: a jab snaps the head back, a cross or a
+## hook knocks it sideways, an uppercut lifts it, a kick folds the body, a roundhouse sends it
+## stumbling.
+## next: the earliest the following strike may cut in (the blow has landed and the limb is
+## on its way back, so the blend between them stays smooth).
 const STRIKES := [
-	{"anim": "Punch_Jab", "hit": 0.24, "len": 0.5, "dmg": 14.0, "contact": 1.0, "speed": 1.15},
-	{"anim": "Punch_Cross", "hit": 0.27, "len": 0.55, "dmg": 18.0, "contact": 1.0, "speed": 1.1},
-	{"anim": "Melee_Hook", "hit": 0.3, "len": 0.5, "dmg": 24.0, "contact": 0.95},
-	{"anim": "F_Uppercut", "hit": 0.3, "len": 0.56, "dmg": 26.0, "contact": 0.8, "heavy": true},
-	{"anim": "F_FrontKick", "hit": 0.32, "len": 0.62, "dmg": 24.0, "contact": 1.1, "heavy": true},
-	{"anim": "F_Roundhouse", "hit": 0.33, "len": 0.72, "dmg": 30.0, "contact": 1.05, "heavy": true},
+	{"anim": "F_Jab", "hit": 0.12, "next": 0.2, "len": 0.46, "dmg": 12.0, "contact": 0.95, "react": "R_Face"},
+	{"anim": "F_Cross", "hit": 0.16, "next": 0.25, "len": 0.52, "dmg": 17.0, "contact": 0.92, "react": "R_HeadR"},
+	{"anim": "F_HookL", "hit": 0.19, "next": 0.34, "len": 0.56, "dmg": 22.0, "contact": 0.7, "react": "R_HeadL"},
+	{"anim": "F_Uppercut", "hit": 0.3, "next": 0.4, "len": 0.56, "dmg": 26.0, "contact": 0.8, "heavy": true, "react": "R_Uppercut"},
+	{"anim": "F_FrontKick", "hit": 0.32, "next": 0.44, "len": 0.62, "dmg": 24.0, "contact": 1.1, "heavy": true, "react": "R_Body"},
+	{"anim": "F_Roundhouse", "hit": 0.33, "next": 0.5, "len": 0.72, "dmg": 30.0, "contact": 1.05, "heavy": true, "react": "R_Stagger"},
 ]
+## Mashing: this many presses inside MASH_SECS throws the rhythm off. The strike under way
+## does not chain, the combo is lost, and there is a short stumble before the next one.
+const MASH_PRESSES := 5
+const MASH_SECS := 0.7
 const CHAIN := [0, 1, 2, 3, 0, 1, 4, 2, 5]
 const REACH := 5.0
 const COMBO_TAKEDOWN := 5
@@ -376,12 +420,18 @@ func _combat(delta: float) -> void:
 	target_guard = _takedown_target()
 	var fists := weapon == "fists"
 	if not act.is_empty():
-		if fists and ctl.get("counter", false) and act.kind in ["strike", "dodge"]:
+		var k: String = act.kind
+		var shaken: bool = k in ["hurt", "block"] and act.t > 0.12
+		if fists and ctl.get("counter", false) and (k in ["strike", "dodge"] or shaken):
 			var c := _counter_target()
 			if c:
 				_counter(c)
 				return
-		if fists and ctl.fire and act.kind == "strike":
+		if ctl.get("dodge", false) and shaken and _dodge_cd <= 0.0 and stamina > 10.0:
+			_dodge()
+			return
+		if fists and ctl.fire and k == "strike":
+			_press()
 			_queued = true
 		return
 	if ctl.get("dodge", false) and _dodge_cd <= 0.0 and stamina > 10.0:
@@ -405,8 +455,17 @@ func _combat(delta: float) -> void:
 				if reserve > 0:
 					_start_reload()
 			else:
+				_shot_wait = 0.3
+		# the body turns to the aim first, so the gun and the shot always agree
+		if _shot_wait > 0.0:
+			_shot_wait -= delta
+			if reloading > 0.0 or mag <= 0:
+				_shot_wait = 0.0
+			elif _facing_aim() or _shot_wait <= 0.0:
+				_shot_wait = 0.0
 				_fire()
-	elif ctl.fire and stamina > 6.0:
+	elif ctl.fire and stamina > 6.0 and _mash_lock <= 0.0:
+		_press()
 		_strike(_pick_target())
 
 
@@ -418,6 +477,7 @@ func _start_reload() -> void:
 
 
 func _fire() -> void:
+	last_shot_facing = forward().dot(-Basis(Vector3.UP, cam_yaw).z)
 	mag -= 1
 	stats.shots += 1
 	fire_cd = 0.2
@@ -478,6 +538,35 @@ func in_takedown() -> bool:
 
 func combo_ready() -> bool:
 	return combo_hits - _combo_spent >= COMBO_TAKEDOWN
+
+
+## Counts presses; too many too fast marks the strike under way as a fumble.
+func _press() -> void:
+	_presses.append(Game.clock)
+	while not _presses.is_empty() and Game.clock - _presses[0] > MASH_SECS:
+		_presses.pop_front()
+	if _presses.size() >= MASH_PRESSES and act.get("kind", "") == "strike":
+		act.fumble = true
+
+
+## Who the body squares up to: close, alert, and near where the camera looks. Sticky, so the
+## lock does not flick between two enemies at the same distance.
+func _lock_target() -> Guard:
+	var cf := -Basis(Vector3.UP, cam_yaw).z
+	var best: Guard = null
+	var bs := 1e9
+	for g in get_tree().get_nodes_in_group("guards"):
+		if g.is_down or (g.state != Guard.ALERT and not g.brawl):
+			continue
+		var to := _flat_to(g)
+		var d := to.length()
+		if d > LOCK_RANGE or d < 0.01:
+			continue
+		var score := d + cf.angle_to(to / d) * 1.5 - (1.0 if g == lock_guard else 0.0)
+		if score < bs:
+			bs = score
+			best = g
+	return best
 
 
 func _enemy_near(r: float) -> bool:
@@ -554,7 +643,9 @@ func _begin(anim_name: String, kind: String, g: Guard, hit: float, len: float, c
 		var to := _flat_to(g)
 		if to.length() > 0.01:
 			yaw = atan2(-to.x, -to.z)
-	rotation.y = lerp_angle(rotation.y, yaw, 0.6)
+	# a target well off to the side gets a quick turn now; a small one is steered smoothly
+	if absf(angle_difference(rotation.y, yaw)) > 1.0:
+		rotation.y = lerp_angle(rotation.y, yaw, 0.6)
 	act = {"name": anim_name, "kind": kind, "target": g, "t": 0.0, "hit": hit, "len": len, "contact": contact,
 		"speed": speed, "yaw": yaw, "start": global_position, "extra": 0.0, "done": false, "md": md}
 	if g and kind != "paired":
@@ -588,6 +679,8 @@ func _act_step(delta: float) -> void:
 	move_and_slide()
 	if act.kind == "paired":
 		rotation.y = act.yaw
+	elif act.kind in ["hurt", "block"]:
+		rotation.y = lerp_angle(rotation.y, act.yaw, clampf(20.0 * delta, 0.0, 1.0))
 	elif g and t < act.hit:
 		face_dir(_flat_to(g), delta, 22.0)
 	if act.hit > 0.0 and t >= act.hit and not act.done:
@@ -596,7 +689,7 @@ func _act_step(delta: float) -> void:
 	if act.is_empty():
 		return
 	# the next strike cuts in as soon as this one has landed
-	if act.kind == "strike" and act.done and _queued and t >= act.hit + 0.05:
+	if act.kind == "strike" and act.done and _queued and not act.get("fumble", false) and t >= act.get("next", act.hit + 0.08):
 		_queued = false
 		act = {}
 		_strike(_pick_target())
@@ -606,6 +699,15 @@ func _act_step(delta: float) -> void:
 
 
 func _end_act() -> void:
+	if act.get("fumble", false):
+		# lost the rhythm: the combo goes and there is a beat before the next strike
+		fumbles += 1
+		_mash_lock = 0.35
+		combo_hits = 0
+		_combo_spent = 0
+		combo_clock = 0.0
+		_presses.clear()
+		changed.emit()
 	act = {}
 	_queued = false
 	anim.stop_full()
@@ -623,6 +725,8 @@ func _strike(g: Guard) -> void:
 	_begin(s.anim, "strike", g, s.hit, s.len, s.get("contact", 1.0), s.get("speed", 1.0))
 	act.dmg = s.dmg
 	act.heavy = s.get("heavy", false)
+	act.react = s.get("react", "R_Face")
+	act.next = s.get("next", s.hit + 0.08)
 	Game.play3d("whoosh", global_position + Vector3(0, 1.4, 0), -12.0, 0.15)
 
 
@@ -631,6 +735,7 @@ func _counter(g: Guard) -> void:
 	_begin("F_Counter", "counter", g, 0.3, 0.6, 0.85)
 	act.dmg = 30.0
 	act.heavy = true
+	act.react = "R_HeadR"
 	invuln = 0.5
 	Game.play3d("punch", chest_pos(), -10.0, 0.1)
 
@@ -659,7 +764,10 @@ func _act_hit() -> void:
 			if g == null or _flat_to(g).length() > act.contact + 0.75:
 				return
 			var dmg: float = act.dmg * (1.4 if Game.has_perk("iron_fists") else 1.0)
-			g.take_punch(dmg, self, act.heavy)
+			var react: String = act.get("react", "R_Face")
+			g.take_punch(dmg, self, act.heavy, react)
+			var at: Vector3 = g.chest_pos() if react == "R_Body" else g.head_pos() - Vector3(0, 0.08, 0)
+			Fx.impact(get_parent(), at, _flat_to(g).normalized(), act.heavy)
 			combo_hits += 1
 			combo_clock = 2.5
 			best_combo = maxi(best_combo, combo_hits)
@@ -748,7 +856,7 @@ func _takedown_target() -> Guard:
 		# from behind: an unaware guard, or in the arena anyone who turns their back
 		if d <= reach and g.forward().dot(to.normalized()) < -side and (g.state != Guard.ALERT or g.brawl) and g.swing_t < 0.0:
 			k = "behind"
-		elif d <= reach + 0.4 and g.stagger_t > 0.0:
+		elif d <= reach + 0.4 and g.dazed_t > 0.0:
 			k = "front"
 		elif d <= 3.5 and combo_ready():
 			k = "front"
@@ -779,7 +887,7 @@ func _do_takedown(g: Guard, kind: String) -> void:
 			_td_flip = not _td_flip
 		"whip":
 			key = "whip"
-	if kind == "front" and g.stagger_t <= 0.0:
+	if kind == "front" and g.dazed_t <= 0.0:
 		_combo_spent = combo_hits
 	var td: Dictionary = TAKEDOWNS[key]
 	if td.has("victim"):
@@ -801,7 +909,8 @@ func _do_takedown(g: Guard, kind: String) -> void:
 	changed.emit()
 
 
-func take_hit(dmg: float, from: Vector3, melee: bool) -> void:
+## react: the reaction a melee blow plays (R_Face, R_HeadR, ...). Bullets only flinch.
+func take_hit(dmg: float, from: Vector3, melee: bool, react := "R_Face") -> void:
 	if is_down:
 		return
 	if melee and invuln > 0.0:
@@ -810,6 +919,7 @@ func take_hit(dmg: float, from: Vector3, melee: bool) -> void:
 		dmg *= 0.2
 		stamina -= 18.0
 		Game.play3d("punch", chest_pos(), -6.0)
+		_hurt("R_Block", from, "block")
 		if Game.has_perk("counter"):
 			for g in get_tree().get_nodes_in_group("guards"):
 				if not g.is_down and g.global_position.distance_to(global_position) < 2.2:
@@ -819,11 +929,9 @@ func take_hit(dmg: float, from: Vector3, melee: bool) -> void:
 		combo_hits = 0
 		_combo_spent = 0
 		combo_clock = 0.0
-		if act.get("kind", "") in ["strike", "counter"]:
-			act = {}
-			_queued = false
-		if melee and act.is_empty():
-			anim.full_once("Hit_Chest")
+		if melee:
+			_hurt(react, from, "hurt")
+			Fx.impact(get_parent(), head_pos() - Vector3(0, 0.08, 0), (global_position - from).normalized(), dmg > 14.0)
 	hp -= dmg
 	stats.damage += dmg
 	hurt_t = 0.0
@@ -840,6 +948,24 @@ func take_hit(dmg: float, from: Vector3, melee: bool) -> void:
 		if main:
 			main.player_died()
 	changed.emit()
+
+
+## Knocked back by a blow: the reaction plays with its push, away from where it came from.
+## A strike or a counter under way is lost; a takedown or a roll carries on.
+func _hurt(name: String, from: Vector3, kind: String) -> void:
+	if in_takedown() or act.get("kind", "") == "dodge":
+		return
+	var md: Dictionary = Moves.all().get(name, {})
+	if md.is_empty():
+		return
+	var to := from - global_position
+	to.y = 0
+	var yaw := atan2(-to.x, -to.z) if to.length() > 0.01 else rotation.y
+	act = {"name": name, "kind": kind, "target": null, "t": 0.0, "hit": -1.0, "len": md.len, "yaw": yaw,
+		"start": global_position, "extra": 0.0, "done": true, "md": md, "speed": 1.0}
+	_queued = false
+	_move = Vector3.ZERO
+	anim.full_once(name, 1.0, 0.03)
 
 
 # ---------------------------------------------------------------- interaction

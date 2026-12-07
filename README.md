@@ -10,8 +10,14 @@ of unarmed fighters.
 ## Fighting
 - Left click strikes the enemy you push toward (or the one in front of the camera) and closes
   the gap. The chain mixes jabs, crosses, hooks, uppercuts and kicks; hits build a combo.
-- A white bolt over a head means a swing is coming: right click then to counter. Hold right
-  click to block. Space dodges.
+- Near an enemy you square up in a boxing stance and step around them; they circle you the same
+  way. Every blow has its own reaction (head snapped back, knocked sideways, folded, stumbling)
+  and pushes the one it lands on back.
+- Press in time with the blows. Mashing loses the rhythm and the combo. Three clean jabs and
+  they cover up and punch back; a heavy blow (uppercut, kick) breaks the cover and rocks them.
+- A white bolt over a head means a jab or a haymaker is coming: right click then to counter.
+  Hold right click to block. Space dodges. From wave 3, three can come at you at once.
+- Firing turns the body to the aim first, so the gun always points where the shot goes.
 - F takes down whoever fits the moment: from behind a body slam or a backbreaker over the knee,
   sprinting a flying kick or a superman punch, a dazed enemy or a 5-hit combo a knockout punch,
   and with the pistol out a pistol whip.

@@ -29,6 +29,7 @@ var auto_waves := true
 func _ready() -> void:
 	font = load("res://assets/fonts/Inter.ttf")
 	Level.arena = mode == "brawl"
+	Guard.max_attackers = 2
 	level = Level.new()
 	add_child(level)
 	for c in level.get_children():
@@ -225,6 +226,8 @@ func next_wave() -> void:
 			g.remove_from_group("guards")
 			g.queue_free()
 	wave += 1
+	# from the third wave, three of them can come at you at once
+	Guard.max_attackers = 2 if wave < 3 else 3
 	if wave > 1:
 		player.hp = minf(player.max_hp, player.hp + 35.0)
 	var n := mini(wave + 1, 7)

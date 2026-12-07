@@ -119,3 +119,55 @@ static func burst(parent: Node3D, at: Vector3, normal: Vector3, blood: bool) -> 
 		var tw2 := parent.create_tween()
 		tw2.tween_interval(20.0)
 		tw2.tween_callback(hole.queue_free)
+
+
+## A blow landing: a puff of sweat thrown off along the blow and a quick pale flash at the
+## contact point. Heavier blows throw more.
+static func impact(parent: Node3D, at: Vector3, dir: Vector3, heavy: bool) -> void:
+	if Game.test_mode:
+		return
+	_init_mats()
+	var p := CPUParticles3D.new()
+	p.one_shot = true
+	p.emitting = false
+	p.amount = 16 if heavy else 9
+	p.lifetime = 0.35
+	p.explosiveness = 1.0
+	p.direction = dir
+	p.spread = 30.0
+	p.initial_velocity_min = 1.5
+	p.initial_velocity_max = 4.5 if heavy else 3.0
+	p.gravity = Vector3(0, -5, 0)
+	p.scale_amount_min = 0.5
+	p.scale_amount_max = 1.2
+	var q := QuadMesh.new()
+	q.size = Vector2(0.018, 0.018)
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = Color(0.85, 0.88, 0.9, 0.7)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	q.material = m
+	p.mesh = q
+	parent.add_child(p)
+	p.global_position = at
+	p.emitting = true
+	var f := MeshInstance3D.new()
+	var fq := QuadMesh.new()
+	fq.size = Vector2(0.22, 0.22) if heavy else Vector2(0.14, 0.14)
+	f.mesh = fq
+	var fm := StandardMaterial3D.new()
+	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fm.albedo_color = Color(1, 1, 1, 0.55)
+	fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	fm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	f.material_override = fm
+	f.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(f)
+	f.global_position = at
+	var tw := parent.create_tween()
+	tw.tween_property(f, "scale", Vector3(1.8, 1.8, 1.8), 0.07)
+	tw.tween_callback(f.queue_free)
+	tw.tween_interval(0.6)
+	tw.tween_callback(p.queue_free)

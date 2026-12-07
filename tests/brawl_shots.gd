@@ -42,6 +42,11 @@ func only(positions: Array) -> Array:
 
 
 func put(a: Node3D, pos: Vector3, look_at := Vector3.INF) -> void:
+	if a is Player:
+		a.act = {}
+		a.anim.stop_full(0.0)
+	if a is Guard:
+		a._motion = {}
 	a.global_position = pos
 	a.velocity = Vector3.ZERO
 	if look_at != Vector3.INF:
@@ -111,6 +116,95 @@ func takedown_shot(kind: String, weapon: String, times: Array, names: Array, cam
 		await pframes(1)
 
 
+## A strike of the player's landing on a fighter in front, photographed just after contact.
+func blow_shot(anim_name: String, hit: float, contact: float, react: String, heavy: bool, shot: String, yaw: float, after := 0.06) -> void:
+	var one: Array = await only([Vector3(0, 0, -1.4)])
+	var g: Guard = one[0]
+	g.hp = 999.0
+	put(g, Vector3(0, 0, -1.4), Vector3(0, 0, 0))
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+	view(yaw)
+	await pframes(20)
+	p._begin(anim_name, "strike", g, hit, 0.6, contact)
+	p.act.dmg = 1.0
+	p.act.heavy = heavy
+	p.act.react = react
+	await pframes(int(round((hit + after) * 60.0)))
+	p.cam_yaw = yaw
+	await snap(shot)
+	while not p.act.is_empty():
+		await pframes(1)
+
+
+func fight_shots() -> void:
+	# squared up: both in the stance
+	var one: Array = await only([Vector3(0, 0, -2.4)])
+	var g: Guard = one[0]
+	put(g, Vector3(0, 0, -2.4), Vector3(0, 0, 0))
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+	view(1.25, -0.12)
+	await pframes(40)
+	view(1.25, -0.12)
+	await snap("46_stance")
+	# strafing around them: a side step mid-stride
+	p.ctl.move = Vector2(1, 0)
+	view(0.0)
+	await pframes(24)
+	p.ctl.move = Vector2(1, 0)
+	await snap("47_strafe")
+	p.ctl.move = Vector2.ZERO
+	await pframes(20)
+	# they circle too
+	g.stagger_t = 0.0
+	view(0.0)
+	await pframes(70)
+	await snap("48_enemy_strafe")
+	g.stagger_t = 99.0
+	# blows landing, each with its own reaction
+	await blow_shot("F_Jab", 0.12, 0.95, "R_Face", false, "49_jab_land", 1.35)
+	await blow_shot("F_HookL", 0.19, 0.7, "R_HeadL", false, "50_hook_land", 1.35)
+	await blow_shot("F_Cross", 0.16, 0.92, "R_HeadR", false, "51_cross_land", -1.2)
+	await blow_shot("F_FrontKick", 0.32, 1.1, "R_Body", true, "52_kick_body", 1.4, 0.1)
+	# covering up after a flurry
+	one = await only([Vector3(0, 0, -1.6)])
+	g = one[0]
+	put(g, Vector3(0, 0, -1.6), Vector3(0, 0, 0))
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, -5))
+	g.guard_t = 99.0
+	view(0.5, -0.15)
+	await pframes(40)
+	await snap("53_cover")
+	# taking a haymaker
+	g.guard_t = 0.0
+	g.stagger_t = 0.0
+	g.punch_cd = 99.0
+	put(g, Vector3(0, 0, -1.6), Vector3(0, 0, 0))
+	g._start_attack("E_Swing")
+	view(-0.9, -0.15)
+	await pframes(int(0.92 * 60))
+	await snap("54_player_rocked")
+	await pframes(80)
+	# a hip shot behind you: the body has turned with the gun
+	one = await only([Vector3(0, 0, -8)])
+	put(one[0], Vector3(0, 0, -8), Vector3(0, 0, 0))
+	put(p, Vector3(0, 0, 0), Vector3(0, 0, 5))
+	p.no_guns = false
+	p.weapon = "pistol"
+	p._weapon_visuals()
+	p.mag = 12
+	view(0.0)
+	await pframes(20)
+	p.ctl.fire = true
+	await pframes(1)
+	p.ctl.fire = false
+	await pframes(12)
+	view(0.0)
+	await snap("55_hip_shot")
+	p.weapon = "fists"
+	p._weapon_visuals()
+	p.no_guns = true
+
+
 func _init() -> void:
 	_run()
 
@@ -164,7 +258,7 @@ func _run() -> void:
 	one[0].stagger_t = 0.0
 	view(-0.3)
 	await pframes(10)
-	one[0]._start_swing()
+	one[0]._start_attack("E_Swing")
 	await pframes(33)
 	await snap("32_windup_bolt")
 	await pframes(60)
@@ -183,6 +277,7 @@ func _run() -> void:
 	await snap("33_roundhouse")
 	while not p.act.is_empty():
 		await pframes(1)
+	await fight_shots()
 	if args.size() > 1 and args[1] == "quick":
 		quit()
 		return

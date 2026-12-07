@@ -10,15 +10,20 @@ const PAIRS := {
 }
 
 # fighting stance, left foot forward (shared by several moves)
+## Orthodox boxing stance, from boxing guides: feet a little wider than the shoulders, lead
+## toes at the target, rear foot turned out 45 degrees with the heel just off the floor,
+## knees bent, a slight forward lean, chin tucked, lead hand in front of the face, rear
+## hand at the chin, elbows in.
 const STANCE := {
-	"hips": Vector3(0, -0.07, 0), "pelvis": Vector3(0, -22, 0),
-	"spine_01": Vector3(4, 4, 0), "spine_02": Vector3(4, 4, 0), "spine_03": Vector3(4, 4, 0),
-	"neck_01": Vector3(-8, 10, 0),
-	"foot_l": Vector3(0, -12, 0), "foot_r": Vector3(0, -38, 0),
+	"hips": Vector3(0, -0.085, 0.02), "pelvis": Vector3(0, -28, 0),
+	"spine_01": Vector3(6, 0, 0), "spine_02": Vector3(6, 0, 0), "spine_03": Vector3(4, 0, 0),
+	"neck_01": Vector3(8, 16, 0), "Head": Vector3(4, 10, 0),
+	"foot_l": Vector3(0, -8, 0), "foot_r": Vector3(10, -45, 0), "ball_r": Vector3(-10, 0, 0),
 	"hand_l": Vector3(-90, -90, 0), "hand_r": Vector3(-90, 90, 0),
 	"fist_l": 1.0, "fist_r": 1.0,
-	"ik": {"foot_l": Vector3(0.14, 0.086, 0.17), "foot_r": Vector3(-0.17, 0.086, -0.24),
-		"hand_l": Vector3(0.09, 1.42, 0.34), "hand_r": Vector3(-0.11, 1.38, 0.18)},
+	"ik": {"foot_l": Vector3(0.13, 0.086, 0.2), "foot_r": Vector3(-0.21, 0.1, -0.2),
+		"hand_l": Vector3(0.07, 1.44, 0.4), "hand_r": Vector3(-0.1, 1.39, 0.2)},
+	"pole": {"hand_l": Vector3(0.3, -1, -0.15), "hand_r": Vector3(-0.3, -1, -0.15)},
 }
 
 
@@ -42,6 +47,60 @@ static func _feet(base: Dictionary, l: Vector3, r: Vector3) -> Dictionary:
 	return with(base, {"ik": {"foot_l": l, "foot_r": r}})
 
 
+const SHUFFLE_LEN := 0.42
+const SHUFFLE_SPEED := 1.0   # metres a second the footwork loops are made for
+
+
+## One step-and-drag cycle toward dir (character space). Each foot is planted (its spot slides
+## back under the moving root) or swinging low to its next spot; the stance never crosses.
+static func _shuffle(S: Dictionary, dir: Vector3, lead: String) -> Dictionary:
+	var T := SHUFFLE_LEN
+	var s := SHUFFLE_SPEED * T
+	var trail := "foot_r" if lead == "foot_l" else "foot_l"
+	var win := {lead: Vector2(0.0, 0.42), trail: Vector2(0.5, 0.92)}
+	# where each foot sits relative to the root, in strides, averaged over the cycle
+	var centre := 0.0
+	for f in win:
+		var w: Vector2 = win[f]
+		centre += ((1.0 - w.y) + (w.y - w.x) * 0.5 - 0.5) * 0.5
+	var keys := []
+	var n := 12
+	for k in n + 1:
+		var u := float(k) / n
+		var ik := {}
+		var dip := 0.0
+		for f in win:
+			var w: Vector2 = win[f]
+			var a := clampf((u - w.x) / (w.y - w.x), 0.0, 1.0)
+			var lift := sin(PI * a) * 0.05
+			dip += sin(PI * a) * 0.012
+			ik[f] = S.ik[f] + dir * s * (smoothstep(0.0, 1.0, a) - u - centre) + Vector3(0, lift, 0)
+		var hips: Vector3 = S.hips + Vector3(0, -dip, 0) + dir * 0.025 * sin(TAU * u)
+		keys.append([u * T, with(S, {"hips": hips, "ik": ik, "ease": "linear"})])
+	return {"len": T, "loop": true, "keys": keys}
+
+
+## A blow to the side of the head. side +1: the head is knocked toward the body's left
+## (a left hook landing on the right cheek), -1 toward the right. k scales how hard.
+static func _head_hit(S: Dictionary, side: float, k := 1.0) -> Dictionary:
+	var sx := side
+	var snap := with(S, {"hips": Vector3(0.05 * sx * k, -0.11, -0.03), "pelvis": Vector3(0, -28 + 14 * sx * k, 0),
+		"spine_01": Vector3(-2, 6 * sx * k, -4 * sx * k), "spine_02": Vector3(-4, 12 * sx * k, -8 * sx * k),
+		"spine_03": Vector3(-4, 6 * sx * k, -6 * sx * k), "neck_01": Vector3(-6, 16 + 26 * sx * k, -18 * sx * k),
+		"Head": Vector3(-4, 10 + 12 * sx * k, -12 * sx * k),
+		"ik": {"hand_l": Vector3(0.22 + 0.06 * sx, 1.46, 0.32), "hand_r": Vector3(-0.22 + 0.06 * sx, 1.41, 0.12),
+			"foot_l": Vector3(0.13, 0.086, 0.28), "foot_r": Vector3(-0.21, 0.13, -0.26)},
+		"move": Vector3(0.08 * sx * k, 0, -0.08 * k), "ease": "out"})
+	return {"len": 0.52, "keys": [
+		[0.0, S],
+		[0.09, snap],
+		[0.22, with(S, {"hips": Vector3(0.03 * sx, -0.11, -0.02), "spine_02": Vector3(2, 6 * sx, -4 * sx),
+			"neck_01": Vector3(0, 16 + 10 * sx, -6 * sx), "ik": {"foot_l": Vector3(0.13, 0.086, 0.3)},
+			"move": Vector3(0.12 * sx * k, 0, -0.12 * k)})],
+		[0.38, with(S, {"ik": {"foot_l": Vector3(0.13, 0.12, 0.24)}, "move": Vector3(0.13 * sx * k, 0, -0.13 * k)})],
+		[0.52, with(S, {"move": Vector3(0.13 * sx * k, 0, -0.13 * k)})]]}
+
+
 static var _cache := {}
 
 
@@ -50,8 +109,54 @@ static func all() -> Dictionary:
 		return _cache
 	var m := {}
 	var S := STANCE
-	var s2 := with(S, {"hips": Vector3(0, -0.095, 0), "ik": {"hand_l": Vector3(0.09, 1.4, 0.33), "hand_r": Vector3(-0.11, 1.36, 0.17)}})
+	# breathing: a little sink and the hands drift down a touch
+	var s2 := with(S, {"hips": Vector3(0, -0.1, 0.02), "ik": {"hand_l": Vector3(0.07, 1.425, 0.395), "hand_r": Vector3(-0.1, 1.375, 0.195)}})
 	m["Fight_Idle"] = {"len": 1.0, "loop": true, "keys": [[0.0, S], [0.5, s2], [1.0, S]]}
+	# footwork in the stance: the foot nearest the way you go steps first, the other follows
+	m["Fight_Fwd"] = _shuffle(S, Vector3(0, 0, 1), "foot_l")
+	m["Fight_Back"] = _shuffle(S, Vector3(0, 0, -1), "foot_r")
+	m["Fight_Left"] = _shuffle(S, Vector3(1, 0, 0), "foot_l")
+	m["Fight_Right"] = _shuffle(S, Vector3(-1, 0, 0), "foot_r")
+	# shell guard: both gloves up against the face, chin down, elbows over the ribs
+	var shell := with(S, {"hips": Vector3(0, -0.11, 0.0), "spine_01": Vector3(9, 0, 0), "spine_02": Vector3(9, 0, 0),
+		"neck_01": Vector3(14, 14, 0), "ik": {"hand_l": Vector3(0.06, 1.5, 0.27), "hand_r": Vector3(-0.07, 1.49, 0.2)},
+		"pole": {"hand_l": Vector3(0.1, -1, 0.2), "hand_r": Vector3(-0.1, -1, 0.2)}})
+	m["Fight_Guard"] = {"len": 1.0, "loop": true, "keys": [[0.0, shell],
+		[0.5, with(shell, {"hips": Vector3(0, -0.12, 0.0)})], [1.0, shell]]}
+
+	# ---- straight punches and the lead hook, all from and back to the stance
+	var jab := {"hips": Vector3(0, -0.095, 0.07), "pelvis": Vector3(0, -38, 0), "spine_01": Vector3(6, -4, 0),
+		"spine_02": Vector3(8, -6, 0), "neck_01": Vector3(8, 24, 0), "Head": Vector3(4, 12, 0),
+		"ik": {"hand_l": Vector3(-0.01, 1.5, 0.8), "hand_r": Vector3(-0.08, 1.42, 0.2), "foot_r": Vector3(-0.21, 0.1, -0.3)},
+		"pole": {"hand_l": Vector3(0.6, -1, 0)}}
+	m["F_Jab"] = {"len": 0.46, "keys": [
+		[0.0, S],
+		[0.12, with(S, with(jab, {"move": Vector3(0, 0, 0.1), "ease": "out"}))],
+		[0.2, with(S, with(jab, {"ik": {"hand_l": Vector3(0.0, 1.49, 0.72)}, "move": Vector3(0, 0, 0.1)}))],
+		[0.33, with(S, {"ik": {"foot_r": Vector3(-0.21, 0.13, -0.25)}, "move": Vector3(0, 0, 0.1)})],
+		[0.46, with(S, {"move": Vector3(0, 0, 0.1)})]]}
+	var cross := {"hips": Vector3(0, -0.1, 0.08), "pelvis": Vector3(0, 14, 0), "spine_01": Vector3(8, 6, 0),
+		"spine_02": Vector3(8, 10, 0), "neck_01": Vector3(8, -4, 0), "Head": Vector3(4, 0, 0),
+		"foot_r": Vector3(28, -12, 0), "ball_r": Vector3(-34, 0, 0),
+		"ik": {"hand_r": Vector3(0.03, 1.5, 0.78), "hand_l": Vector3(0.1, 1.44, 0.24), "foot_r": Vector3(-0.19, 0.14, -0.2)},
+		"pole": {"hand_r": Vector3(-0.6, -1, 0)}}
+	m["F_Cross"] = {"len": 0.52, "keys": [
+		[0.0, S],
+		[0.06, with(S, {"hips": Vector3(0, -0.1, 0.0), "pelvis": Vector3(0, -33, 0)})],
+		[0.16, with(S, with(cross, {"move": Vector3(0, 0, 0.06), "ease": "out"}))],
+		[0.26, with(S, with(cross, {"pelvis": Vector3(0, 10, 0), "ik": {"hand_r": Vector3(0.01, 1.49, 0.68)}, "move": Vector3(0, 0, 0.06)}))],
+		[0.52, with(S, {"move": Vector3(0, 0, 0.06)})]]}
+	var hook := {"hips": Vector3(0, -0.11, 0.03), "pelvis": Vector3(0, 10, 0), "spine_01": Vector3(4, 14, 0),
+		"spine_02": Vector3(4, 18, -4), "neck_01": Vector3(8, 2, 0), "foot_l": Vector3(0, -40, 0),
+		"ik": {"hand_l": Vector3(-0.12, 1.48, 0.54), "hand_r": Vector3(-0.1, 1.42, 0.18)}, "pole": {"hand_l": Vector3(1, 0.7, 0)}}
+	m["F_HookL"] = {"len": 0.56, "keys": [
+		[0.0, S],
+		[0.08, with(S, {"hips": Vector3(0, -0.11, 0.0), "pelvis": Vector3(0, -42, 0), "spine_02": Vector3(4, -10, 0),
+			"ik": {"hand_l": Vector3(0.18, 1.44, 0.36)}, "pole": {"hand_l": Vector3(1, 0.2, 0)}})],
+		[0.19, with(S, with(hook, {"ease": "out"}))],
+		[0.3, with(S, with(hook, {"pelvis": Vector3(0, 16, 0), "spine_02": Vector3(4, 22, -4),
+			"ik": {"hand_l": Vector3(-0.24, 1.46, 0.4)}, "pole": {"hand_l": Vector3(1, 0.7, -0.3)}}))],
+		[0.56, S]]}
 
 	# ---- fight moves (player)
 	m["F_Uppercut"] = {"len": 0.62, "keys": [
@@ -104,9 +209,77 @@ static func all() -> Dictionary:
 	m["E_Swing"] = {"len": 1.15, "keys": [
 		[0.0, S], [0.55, wind], [0.62, with(wind, {"ik": {"hand_r": Vector3(-0.36, 1.58, -0.24)}})],
 		[0.8, with(S, {"hips": Vector3(0, -0.1, 0.08), "pelvis": Vector3(0, 30, 0), "spine_02": Vector3(8, 14, 0),
-			"hand_r": Vector3(-90, 160, 0), "ik": {"hand_r": Vector3(0.06, 1.5, 0.56)}, "pole": {"hand_r": Vector3(-0.3, 0.2, -1)}, "ease": "in"})],
-		[0.9, with(S, {"pelvis": Vector3(0, 40, 0), "ik": {"hand_r": Vector3(0.28, 1.38, 0.36)}})],
-		[1.15, S]]}
+			"hand_r": Vector3(-90, 160, 0), "ik": {"hand_r": Vector3(0.06, 1.5, 0.56), "foot_r": Vector3(-0.21, 0.1, -0.5)},
+			"pole": {"hand_r": Vector3(-0.3, 0.2, -1)}, "move": Vector3(0, 0, 0.3), "ease": "in"})],
+		[0.9, with(S, {"pelvis": Vector3(0, 40, 0), "ik": {"hand_r": Vector3(0.28, 1.38, 0.36), "foot_r": Vector3(-0.21, 0.1, -0.5)}, "move": Vector3(0, 0, 0.3)})],
+		[1.15, with(S, {"move": Vector3(0, 0, 0.3)})]]}
+	# ---- enemy: a quick jab with a short tell (a dip and the glove drawn back), stepping in
+	m["E_Jab"] = {"len": 0.66, "keys": [
+		[0.0, S],
+		[0.18, with(S, {"hips": Vector3(0, -0.12, -0.03), "pelvis": Vector3(0, -22, 0), "spine_02": Vector3(10, 0, 0),
+			"ik": {"hand_l": Vector3(0.12, 1.4, 0.28)}})],
+		[0.3, with(S, with(jab, {"move": Vector3(0, 0, 0.32), "ease": "out"}))],
+		[0.38, with(S, with(jab, {"ik": {"hand_l": Vector3(0.0, 1.49, 0.72)}, "move": Vector3(0, 0, 0.32)}))],
+		[0.5, with(S, {"ik": {"foot_r": Vector3(-0.21, 0.13, -0.25)}, "move": Vector3(0, 0, 0.32)})],
+		[0.66, with(S, {"move": Vector3(0, 0, 0.32)})]]}
+
+	# ---- getting hit. The blow lands at 0; the body gives way fast, is pushed back (root
+	# motion) and comes back to the stance. A planted foot keeps its spot while the root slides.
+	m["R_Face"] = {"len": 0.5, "keys": [
+		[0.0, S],
+		[0.08, with(S, {"hips": Vector3(0, -0.1, -0.05), "spine_01": Vector3(-4, 0, 0), "spine_02": Vector3(-10, 0, 0),
+			"spine_03": Vector3(-8, 0, 0), "neck_01": Vector3(-20, 12, 0), "Head": Vector3(-14, 4, 0),
+			"ik": {"hand_l": Vector3(0.25, 1.48, 0.3), "hand_r": Vector3(-0.27, 1.42, 0.08), "foot_l": Vector3(0.13, 0.086, 0.32),
+				"foot_r": Vector3(-0.21, 0.16, -0.3)}, "move": Vector3(0, 0, -0.12), "ease": "out"})],
+		[0.2, with(S, {"hips": Vector3(0, -0.11, -0.02), "spine_02": Vector3(-4, 0, 0), "neck_01": Vector3(-6, 14, 0),
+			"ik": {"foot_l": Vector3(0.13, 0.086, 0.38)}, "move": Vector3(0, 0, -0.18)})],
+		[0.36, with(S, {"ik": {"foot_l": Vector3(0.13, 0.12, 0.28)}, "move": Vector3(0, 0, -0.2)})],
+		[0.5, with(S, {"move": Vector3(0, 0, -0.2)})]]}
+	m["R_HeadL"] = _head_hit(S, 1.0)
+	m["R_HeadR"] = _head_hit(S, -1.0)
+	m["R_Uppercut"] = {"len": 0.66, "keys": [
+		[0.0, S],
+		[0.1, with(S, {"hips": Vector3(0, -0.04, -0.07), "spine_01": Vector3(-8, 0, 0), "spine_02": Vector3(-14, 0, 0),
+			"spine_03": Vector3(-10, 0, 0), "neck_01": Vector3(-34, 6, 0), "Head": Vector3(-18, 0, 0),
+			"foot_r": Vector3(30, -40, 0), "ball_r": Vector3(-30, 0, 0),
+			"ik": {"hand_l": Vector3(0.3, 1.46, 0.28), "hand_r": Vector3(-0.32, 1.4, 0.06), "foot_l": Vector3(0.13, 0.086, 0.36),
+				"foot_r": Vector3(-0.21, 0.16, -0.22)}, "move": Vector3(0, 0, -0.16), "ease": "out"})],
+		[0.26, with(S, {"hips": Vector3(0, -0.12, -0.04), "spine_02": Vector3(-6, 0, 0), "neck_01": Vector3(-14, 12, 0),
+			"ik": {"hand_l": Vector3(0.2, 1.4, 0.3), "foot_l": Vector3(0.13, 0.086, 0.46), "foot_r": Vector3(-0.21, 0.1, -0.24)},
+			"move": Vector3(0, 0, -0.26)})],
+		[0.44, with(S, {"ik": {"foot_l": Vector3(0.13, 0.13, 0.32)}, "move": Vector3(0, 0, -0.28)})],
+		[0.66, with(S, {"move": Vector3(0, 0, -0.28)})]]}
+	m["R_Body"] = {"len": 0.7, "keys": [
+		[0.0, S],
+		[0.12, with(S, {"hips": Vector3(0, -0.15, -0.12), "spine_01": Vector3(20, 0, 0), "spine_02": Vector3(18, 0, 0),
+			"spine_03": Vector3(10, 0, 0), "neck_01": Vector3(-6, 10, 0), "hand_l": Vector3(-30, -90, 0), "hand_r": Vector3(-30, 90, 0),
+			"ik": {"hand_l": Vector3(0.1, 1.08, 0.3), "hand_r": Vector3(-0.1, 1.06, 0.26), "foot_l": Vector3(0.13, 0.086, 0.5),
+				"foot_r": Vector3(-0.21, 0.18, -0.24)}, "move": Vector3(0, 0, -0.3), "ease": "out"})],
+		[0.3, with(S, {"hips": Vector3(0, -0.16, -0.1), "spine_01": Vector3(16, 0, 0), "spine_02": Vector3(14, 0, 0),
+			"hand_l": Vector3(-40, -90, 0), "hand_r": Vector3(-40, 90, 0),
+			"ik": {"hand_l": Vector3(0.1, 1.14, 0.3), "hand_r": Vector3(-0.1, 1.12, 0.26), "foot_l": Vector3(0.13, 0.086, 0.56), "foot_r": Vector3(-0.21, 0.1, -0.22)},
+			"move": Vector3(0, 0, -0.42)})],
+		[0.5, with(S, {"hips": Vector3(0, -0.12, -0.03), "ik": {"foot_l": Vector3(0.13, 0.14, 0.34)}, "move": Vector3(0, 0, -0.45)})],
+		[0.7, with(S, {"move": Vector3(0, 0, -0.45)})]]}
+	# a big blow from the left side: the head whips over, the body stumbles away with a
+	# cross-step and catches itself
+	var big := _head_hit(S, -1.0, 1.6)
+	m["R_Stagger"] = {"len": 0.92, "keys": [
+		[0.0, S],
+		[0.1, big.keys[1][1]],
+		[0.32, with(S, {"hips": Vector3(-0.06, -0.15, -0.02), "spine_02": Vector3(4, -10, 10), "neck_01": Vector3(-6, -14, 16),
+			"ik": {"foot_r": Vector3(-0.5, 0.086, -0.32), "foot_l": Vector3(0.38, 0.12, 0.3), "hand_l": Vector3(0.34, 1.36, 0.26), "hand_r": Vector3(-0.42, 1.3, 0.0)},
+			"move": Vector3(-0.32, 0, -0.26)})],
+		[0.54, with(S, {"hips": Vector3(0, -0.13, 0.0), "spine_02": Vector3(6, -4, 4),
+			"ik": {"foot_l": Vector3(0.13, 0.086, 0.2), "foot_r": Vector3(-0.21, 0.1, -0.2)}, "move": Vector3(-0.44, 0, -0.34)})],
+		[0.92, with(S, {"move": Vector3(-0.46, 0, -0.36)})]]}
+	# a blow taken on the gloves
+	m["R_Block"] = {"len": 0.36, "keys": [
+		[0.0, shell],
+		[0.07, with(shell, {"hips": Vector3(0, -0.12, -0.04), "spine_02": Vector3(4, 0, 0), "neck_01": Vector3(8, 14, 0),
+			"ik": {"hand_l": Vector3(0.06, 1.52, 0.2), "hand_r": Vector3(-0.07, 1.51, 0.14), "foot_l": Vector3(0.13, 0.086, 0.28)},
+			"move": Vector3(0, 0, -0.08), "ease": "out"})],
+		[0.36, with(shell, {"move": Vector3(0, 0, -0.1)})]]}
 
 	# ---- takedowns
 	# knockout punch: an overhand right to the jaw of someone in front (victim 1 m ahead)
