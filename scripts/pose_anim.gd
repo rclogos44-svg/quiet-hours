@@ -12,6 +12,11 @@ class_name PoseAnim
 ##   "pole": {"hand_r": Vector3, ...}   which way the knee or elbow bends (optional)
 ##   "fist_l", "fist_r": 0..1 finger curl
 ##   "move": Vector3          root motion for gameplay (read with sample(), not baked)
+##   "w", "wd", "we": Vector3 the held weapon: grip point, blade direction (grip to tip) and
+##                            edge direction, in character space. The holding hand follows it
+##                            by IK; these hold their neighbour's value when a key leaves them out
+##   "two": float             the second hand holds the handle this far along the blade
+##                            direction (negative: below the main hand); 0 = one hand
 ##   "ease": "smooth" | "linear" | "in" | "out"   how this key is reached from the one before
 ## Missing values ease back to rest; an IK target missing from a key holds its neighbour's value.
 
@@ -25,6 +30,12 @@ const CHAINS := {
 	"hand_l": ["upperarm_l", "lowerarm_l", "hand_l"], "hand_r": ["upperarm_r", "lowerarm_r", "hand_r"],
 }
 const FINGERS := ["index", "middle", "ring", "pinky"]
+const HOLD := ["w", "wd", "we", "two"]
+## How far the handle sits from the hand's knuckles, toward the palm and along the fingers.
+const GRIP_PALM := 0.032
+const GRIP_ALONG := 0.012
+## The handle crosses the palm at an angle: the blade leans this much toward the wrist.
+const GRIP_TILT := 0.27
 const CURL := [62.0, 88.0, 58.0]
 
 static var _names: PackedStringArray = []
@@ -109,6 +120,11 @@ static func _merge(a: Dictionary, b: Dictionary, u: float) -> Dictionary:
 	for ch in a.keys() + b.keys():
 		if out.has(ch) or ch == "ease":
 			continue
+		if ch in HOLD:
+			var ha: Variant = a.get(ch, b.get(ch))
+			var hb: Variant = b.get(ch, a.get(ch))
+			out[ch] = lerpf(ha, hb, u) if ha is float else (ha as Vector3).lerp(hb, u)
+			continue
 		if ch == "ik" or ch == "pole":
 			var da: Dictionary = a.get(ch, {})
 			var db: Dictionary = b.get(ch, {})
@@ -122,7 +138,75 @@ static func _merge(a: Dictionary, b: Dictionary, u: float) -> Dictionary:
 			out[ch] = sub
 			continue
 		out[ch] = _lerp_val(a.get(ch, _default(ch)), b.get(ch, _default(ch)), u)
+	# the weapon turns as one piece: slerp its frame so blade and edge stay square
+	var wa: Variant = a.get("wd", b.get("wd"))
+	var wb: Variant = b.get("wd", a.get("wd"))
+	if wa != null and out.has("we"):
+		var qa := _wframe(wa, a.get("we", b.get("we"))).get_rotation_quaternion()
+		var qb := _wframe(wb, b.get("we", a.get("we"))).get_rotation_quaternion()
+		var q := Basis(qa.slerp(qb, u))
+		out["wd"] = q.y
+		out["we"] = q.z
 	return out
+
+
+## A weapon basis: +Y along the blade, +Z toward the edge (made square to the blade).
+static func _wframe(wd: Vector3, we: Vector3) -> Basis:
+	var y := wd.normalized()
+	var z := we - y * y.dot(we)
+	if z.length() < 0.0001:
+		z = Vector3(0, 0, 1) - y * y.z
+	z = z.normalized()
+	return Basis(y.cross(z), y, z).orthonormalized()
+
+
+## The weapon frame in a hand bone's own space: the handle across the closed fist, the blade
+## out of the thumb side (pinky knuckle toward index knuckle), the edge along the fingers.
+static func grip_xform(side: String) -> Transform3D:
+	var h := _g[_idx["hand_" + side]]
+	var idx: Vector3 = _g[_idx["index_01_" + side]].origin
+	var pnk: Vector3 = _g[_idx["pinky_01_" + side]].origin
+	var mid: Vector3 = _g[_idx["middle_01_" + side]].origin
+	var fing := (mid - h.origin).normalized()
+	var across := (idx - pnk).normalized()
+	var palm := across.cross(fing).normalized()
+	# the palm is on the thumb's side: the thumb base sits a little below the knuckles
+	var thumb: Vector3 = _g[_idx["thumb_01_" + side]].origin
+	if palm.dot(thumb - mid) < 0.0:
+		palm = -palm
+	var blade := (across - fing * GRIP_TILT).normalized()
+	var origin := (idx + pnk) * 0.5 + fing * GRIP_ALONG + palm * GRIP_PALM
+	var frame := Transform3D(_wframe(blade, fing), origin)
+	return h.affine_inverse() * frame
+
+
+## Turn the weapon channels into IK targets and absolute hand rotations.
+static func _weapon_to_ik(pose: Dictionary) -> Dictionary:
+	if not pose.has("w") or not pose.has("wd"):
+		return pose
+	var p := pose.duplicate()
+	var ik: Dictionary = (p.get("ik", {}) as Dictionary).duplicate()
+	var S := Transform3D(_wframe(p.wd, p.get("we", Vector3(0, 0, 1))), p.w)
+	var main: String = p.get("_main", "r")
+	var other := "l" if main == "r" else "r"
+	var hands := [[main, S]]
+	var two: float = p.get("two", 0.0)
+	if absf(two) > 0.001:
+		hands.append([other, Transform3D(S.basis, S.origin + S.basis.y * two)])
+	for hs in hands:
+		var side: String = hs[0]
+		var H: Transform3D = (hs[1] as Transform3D) * grip_xform(side).affine_inverse()
+		ik["hand_" + side] = H.origin
+		p["hand_" + side] = (H.basis * _g[_idx["hand_" + side]].basis.inverse()).get_rotation_quaternion()
+	p["ik"] = ik
+	return p
+
+
+## Where the weapon held in a hand actually ends up (character space) once the pose is solved.
+static func weapon_frame(pose: Dictionary, side := "r") -> Transform3D:
+	var s := solve(pose)
+	var i: int = _idx["hand_" + side]
+	return Transform3D(s.global_P[i], s.global_O[i]) * grip_xform(side)
 
 
 ## One gameplay channel (such as "move") at time t.
@@ -226,6 +310,7 @@ static func _ik(pose: Dictionary, chain_key: String, target: Vector3, P: Array, 
 
 ## Local bone rotations (and the pelvis position) for one pose.
 static func solve(pose: Dictionary) -> Dictionary:
+	pose = _weapon_to_ik(pose)
 	var n := _names.size()
 	var P := []
 	var O := []
@@ -246,7 +331,7 @@ static func solve(pose: Dictionary) -> Dictionary:
 	var root := _parent[pel]
 	var lp: Vector3 = (O[pel] as Vector3) - (O[root] as Vector3)
 	lp = (P[root] as Basis).inverse() * lp
-	return {"rots": rots, "pelvis_pos": lp, "global_O": O}
+	return {"rots": rots, "pelvis_pos": lp, "global_O": O, "global_P": P}
 
 
 ## Where a bone ends up (character space) in a pose: for checks and tests.
@@ -272,7 +357,10 @@ static func bake(move: Dictionary) -> Animation:
 	var steps := int(ceil(len * FPS))
 	for s in steps + 1:
 		var t := minf(s / FPS, len)
-		var r := solve(pose_at(move, t))
+		var pz := pose_at(move, t)
+		if move.has("main"):
+			pz["_main"] = move.main
+		var r := solve(pz)
 		for i in tracks:
 			anim.rotation_track_insert_key(tracks[i], t, r.rots[i])
 		anim.position_track_insert_key(tp, t, r.pelvis_pos)
