@@ -12,6 +12,7 @@ func _init() -> void:
 	PoseAnim.init_from(body.get_node("Armature/Skeleton3D"))
 	body.free()
 	grip_follows_weapon_frame()
+	fighters_build()
 	print("moves_check: %d passed, %d failed" % [passes, fails.size()])
 	quit(1 if fails.size() > 0 else 0)
 
@@ -58,3 +59,16 @@ func grip_follows_weapon_frame() -> void:
 		var lf := PoseAnim.weapon_frame(pose, "l")
 		var on_handle := want.origin + want.basis.y.normalized() * Weapons.TWO_KATANA
 		check(lf.origin.distance_to(on_handle) < 0.03, "grip_follows_weapon_frame case %d: left hand %.3f m off the handle" % [i, lf.origin.distance_to(on_handle)])
+
+
+## Every fighter builds, with its breakable armour, and stays cheap to draw.
+func fighters_build() -> void:
+	var want := {"ronin": [0, 0], "swordsman": [4, 99], "spearman": [4, 99], "archer": [0, 99], "samurai": [8, 99]}
+	for kind in want:
+		var c: Node3D = CharBuilder.build_fighter(kind)
+		var parts: Array = c.get_meta("armour_parts", [])
+		check(parts.size() >= want[kind][0] and parts.size() <= want[kind][1], "fighters_build %s: %d armour parts" % [kind, parts.size()])
+		var meshes := c.find_children("*", "MeshInstance3D", true, false).size()
+		check(meshes <= 32, "fighters_build %s: %d meshes (budget 32)" % [kind, meshes])
+		check(c.has_node("Armature/Skeleton3D") and c.has_node("Anim"), "fighters_build %s: skeleton and animation player" % kind)
+		c.free()

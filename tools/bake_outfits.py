@@ -3,7 +3,7 @@
 The Quaternius base bodies come in underwear. This rasterises each body mesh in UV space,
 keeps the bind-pose 3D position and normal of every texel, and paints clothes by body region
 (jacket, cargo pants, belt, boots, gloves) with seams, pockets, zips and fabric noise.
-Run: python3 tools/bake_outfits.py
+Run: python3 tools/bake_outfits.py (modern outfits) or python3 tools/bake_outfits.py --samurai
 """
 import json
 import os
@@ -160,6 +160,9 @@ def bake(body, outfits):
     for name, o in outfits.items():
         col = srgb_to_lin(skin.copy())
         rough = rmap.copy()
+        if o.get("kimono"):
+            kimono(name, o, col, rough, dict(locals(), OUT=OUT))
+            continue
 
         def paint(mask, hexcol, r, tex_amp=0.06, mottle_amp=0.05):
             c = srgb_to_lin(hexc(hexcol))
@@ -258,6 +261,75 @@ def bake(body, outfits):
         print("baked", name)
 
 
+def kimono(name, o, col, rough, L):
+    """Samurai dress: a crossed kimono with an under-collar V, an obi, hakama, tabi socks and
+    straw sandals, and optional armoured sleeves (kote) and shin wraps (kyahan)."""
+    x, y, z, ax = L["x"], L["y"], L["z"], L["ax"]
+    nz = L["nz"]
+    ao, weave, mottle, grain = L["ao"], L["weave"], L["mottle"], L["grain"]
+    is_torso, is_sleeve, is_hand, is_pants, is_boot = L["is_torso"], L["is_sleeve"], L["is_hand"], L["is_pants"], L["is_boot"]
+    J, neck_y, waist_y, knee_y, hand_x = L["J"], L["neck_y"], L["waist_y"], L["knee_y"], L["hand_x"]
+    front = nz > 0.2
+
+    def paint(mask, hexcol, r, tex_amp=0.06, mottle_amp=0.05):
+        c = srgb_to_lin(hexc(hexcol))
+        v = 1 + weave * tex_amp + mottle * mottle_amp + grain * 0.03
+        col[mask] = (c[None, :] * (ao[mask] * v[mask])[:, None])
+        rough[mask] = np.clip(r + grain[mask] * 0.05, 0, 1)
+
+    paint(is_torso | is_sleeve, o["kimono"], 0.9, 0.08, 0.06)
+    # the crossed front: an open V showing the under-kimono, edged by the collar band
+    y_v = neck_y - 0.21
+    d = ax - (y - y_v) * 0.42
+    torso_hi = is_torso & (y > y_v - 0.01)
+    paint(torso_hi & front & (d < 0), o["juban"], 0.85, 0.05, 0.03)
+    paint(torso_hi & front & (d >= 0) & (d < 0.03), o["collar"], 0.85, 0.05, 0.03)
+    paint(is_torso & (z < 0) & (y > neck_y - 0.07), o["collar"], 0.85, 0.05, 0.03)
+    # the obi, wide and wrapped twice
+    obi = (is_torso | is_pants) & (y > waist_y - 0.035) & (y < waist_y + 0.075)
+    paint(obi, o["obi"], 0.8, 0.04, 0.04)
+    seam = obi & (np.abs(y - (waist_y + 0.02)) < 0.003)
+    col[seam] *= 0.6
+    # hakama with pleat lines down the front
+    hak = is_pants & ~obi
+    paint(hak, o["hakama"], 0.92, 0.07, 0.06)
+    lx = ax - J["thigh_l"][0]
+    ang = np.arctan2(z - J["thigh_l"][2], lx)
+    pleat = hak & front & (np.abs(np.mod(ang * 7.0, 1.0) - 0.5) < 0.05)
+    col[pleat] *= 0.55
+    if o.get("kyahan"):  # shin wraps under a short hakama
+        sh = is_pants & (y < knee_y - 0.02)
+        paint(sh, o["kyahan"], 0.9, 0.05, 0.04)
+        bands = sh & (np.abs(np.mod((y - 0.1) * 30, 1.0) - 0.5) < 0.06)
+        col[bands] *= 0.7
+    # tabi and straw sandals
+    paint(is_boot, o.get("tabi", "#d6d0c3"), 0.85, 0.03, 0.03)
+    sole = is_boot & (y < J["ball_l"][1] + 0.02)
+    paint(sole, "#8a7550", 0.95, 0.12, 0.1)
+    strap = is_boot & front & (np.abs(y - (J["ball_l"][1] + 0.045)) < 0.008)
+    paint(strap, "#5a4a32", 0.9, 0.05, 0.05)
+    if o.get("kote"):  # armoured sleeves on the forearms: dark cloth over small plates
+        fore = is_sleeve & (ax > J["lowerarm_l"][0] + 0.02)
+        paint(fore, o["kote"], 0.6, 0.02, 0.05)
+        mail = fore & ((np.abs(np.mod(ax * 55, 1.0) - 0.5) < 0.1) | (np.abs(np.mod(y * 55, 1.0) - 0.5) < 0.1))
+        col[mail] *= 0.6
+        paint(is_hand & (ax < hand_x + 0.06), o["kote"], 0.55, 0.02, 0.04)
+
+    out = (lin_to_srgb(col) * 255).astype(np.uint8)
+    Image.fromarray(out).save(os.path.join(L["OUT"], f"{name}_albedo.png"))
+    Image.fromarray((np.clip(rough, 0, 1) * 255).astype(np.uint8)).resize((1024, 1024), Image.BILINEAR).save(
+        os.path.join(L["OUT"], f"{name}_rough.png"))
+    print("baked", name)
+
+
+RONIN = dict(kimono="#1f2a3d", juban="#d3ccbc", collar="#141a26", obi="#3a2e25", hakama="#2a2a2e")
+SWORDSMAN = dict(kimono="#4a3a2c", juban="#bdb39e", collar="#2a1f18", obi="#5c1f1a", hakama="#3b3026",
+                 kote="#1a1919", kyahan="#2b2621")
+SPEARMAN = dict(kimono="#4d4433", juban="#bdb39e", collar="#2c271c", obi="#7a5a1e", hakama="#3a3328",
+                kote="#1a1919", kyahan="#2e2a22")
+ARCHER = dict(kimono="#4a5246", juban="#c4bfb0", collar="#2a2f27", obi="#2e3329", hakama="#353a33", kote="#1c1d1b")
+SAMURAI = dict(kimono="#141212", juban="#8f8a80", collar="#5a1a18", obi="#3d1412", hakama="#1c1515",
+               kote="#0f0e0e", kyahan="#1a1414", tabi="#2a2624")
 OPERATOR = dict(jacket="#23262b", trim="#191b1f", seam="#121315", pants="#3b3d37", pants_trim="#33352f",
                 boots="#2b231d", boots_cap="#221b16", belt="#151515", gloves="#141414", gloves_pad="#0b0b0b",
                 zip=True, chest_pockets=[(1.32, 1.43, 0.045, 0.135)])
@@ -269,6 +341,11 @@ CONTRACTOR = dict(jacket="#4a4e45", trim="#3d4039", seam="#2c2e29", pants="#1f20
                   zip=True, chest_pockets=[(1.33, 1.43, 0.05, 0.135)], kneepads="#1c1d1f")
 
 if __name__ == "__main__":
+    import sys
+    if "--samurai" in sys.argv:
+        bake("Male", {"ronin": RONIN, "swordsman": SWORDSMAN, "spearman": SPEARMAN, "archer": ARCHER,
+                      "samurai": SAMURAI})
+        sys.exit(0)
     bake("Male", {"operator": OPERATOR, "guard_m": GUARD, "contractor": CONTRACTOR})
     gf = dict(GUARD, chest_pockets=[])
     bake("Female", {"guard_f": gf})

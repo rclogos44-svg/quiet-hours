@@ -21,6 +21,78 @@ var level: Level
 var col: CollisionShape3D
 var _head_bone := -1
 var _chest_bone := -1
+var kind := ""               # ronin (the player), swordsman, spearman, archer, samurai
+var style := ""              # footwork set: "" katana, "Sp" spear, "Bow" bow
+var weapon: Node3D           # what the main hand holds: katana, yari or yumi
+var saya: Node3D             # the scabbard on the left hip (katana users)
+var sheathed_hilt: Node3D    # the katana shown in its scabbard
+var drawn := true
+
+
+## Dress the body as a samurai fighter of this kind and arm it.
+func setup_fighter(k: String) -> void:
+	kind = k
+	style = {"spearman": "Sp", "archer": "Bow"}.get(k, "")
+	model = CharBuilder.build_fighter(k)
+	model.rotation.y = PI  # models face +Z; Godot forward is -Z
+	add_child(model)
+	skel = model.get_node("Armature/Skeleton3D")
+	anim = Animator.create(model)
+	twist = AimTwist.new()
+	skel.add_child(twist)
+	_head_bone = skel.find_bone("Head")
+	_chest_bone = skel.find_bone("spine_03")
+	match k:
+		"spearman":
+			weapon = Weapons.yari()
+			CharBuilder.attach(model, "hand_r", weapon)
+			weapon.transform = PoseAnim.grip_xform("r")
+		"archer":
+			weapon = Weapons.yumi()
+			CharBuilder.attach(model, "hand_l", weapon)
+			weapon.transform = PoseAnim.grip_xform("l")
+		_:
+			weapon = Weapons.katana()
+			CharBuilder.attach(model, "hand_r", weapon)
+			weapon.transform = PoseAnim.grip_xform("r")
+			_hang_saya()
+	col = CollisionShape3D.new()
+	var cap := CapsuleShape3D.new()
+	cap.radius = 0.32
+	cap.height = 1.8
+	col.shape = cap
+	col.position.y = 0.9
+	add_child(col)
+
+
+## The scabbard is thrust through the obi on the left hip, edge up: the hilt points forward
+## and a little in, the tip back and down.
+const SAYA_MOUTH := Vector3(0.15, 1.0, 0.12)
+const SAYA_OUT := Vector3(-0.22, 0.42, 1.0)
+
+func _hang_saya() -> void:
+	var skel_: Skeleton3D = skel
+	var out := SAYA_OUT.normalized()
+	var up := (Vector3.UP - out * out.dot(Vector3.UP)).normalized()
+	var sb := Basis(out.cross(up), out, up)
+	var rest_inv := skel_.get_bone_global_rest(skel_.find_bone("pelvis")).affine_inverse()
+	saya = Weapons.saya()
+	CharBuilder.attach(model, "pelvis", saya)
+	saya.transform = rest_inv * Transform3D(sb, SAYA_MOUTH)
+	sheathed_hilt = Weapons.katana(false)
+	# the blade runs down into the scabbard (along -out), the edge up; the guard sits at the mouth
+	var kb := Basis(out.cross(-up), -out, up)
+	CharBuilder.attach(model, "pelvis", sheathed_hilt)
+	sheathed_hilt.transform = rest_inv * Transform3D(kb, SAYA_MOUTH + out * 0.032)
+	set_drawn(true)
+
+
+func set_drawn(on: bool) -> void:
+	drawn = on
+	if weapon:
+		weapon.visible = on
+	if sheathed_hilt:
+		sheathed_hilt.visible = not on
 
 
 func setup_body(body: String, outfit: String, hairs: Array, hair_color: Color, suppressed: bool, gear := "auto") -> void:
