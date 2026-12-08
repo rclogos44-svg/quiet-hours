@@ -1,16 +1,22 @@
 class_name Hud
 extends Control
-## In-game HUD: kept small and quiet. Health, ammo, objective, prompt, crosshair,
-## detection arcs around the crosshair, objective marker, hurt and flash overlays.
+## The baseplate HUD, kept small and quiet: thin health and guard lines and the knives
+## bottom left; a thin guard line over the enemy you're fighting once it has been touched;
+## the white bolt over anyone about to strike (two for a blow that can't be blocked); the
+## blade-lock meter; a dim line of spawn keys bottom right.
+
+const HELP := "1 swordsman   2 spearman   3 samurai   4 archer   ·   0 clear   ·   R heal"
+const LINE_W := 200.0
+const ENEMY_W := 64.0
 
 var player: Player
 var main: Node
 var font: Font
-var obj_label: Label
 var prompt_label: Label
-var ammo_label: Label
-var weapon_label: Label
 var toast_label: Label
+var big_label: Label
+var lock_label: Label
+var help_label: Label
 var hurt_rect: ColorRect
 var flash_rect: ColorRect
 var _hurt := 0.0
@@ -45,16 +51,19 @@ void fragment() {
 	flash_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	flash_rect.color = Color(1, 1, 1, 0)
 	add_child(flash_rect)
-	obj_label = _label(15, Color(1, 1, 1, 0.92))
-	obj_label.position = Vector2(28, 24)
 	prompt_label = _label(17, Color(1, 1, 1, 0.95))
 	prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	weapon_label = _label(13, Color(1, 1, 1, 0.6))
-	weapon_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	ammo_label = _label(26, Color(1, 1, 1, 0.95))
-	ammo_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	toast_label = _label(15, Color(1, 1, 1, 0.9))
 	toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	big_label = _label(44, Color(1, 1, 1, 0.95))
+	big_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lock_label = _label(15, Color(1, 1, 1, 0.9))
+	lock_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lock_label.text = "Spam left click"
+	lock_label.visible = false
+	help_label = _label(12, Color(1, 1, 1, 0.4))
+	help_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	help_label.text = HELP
 
 
 func _label(size: int, c: Color) -> Label:
@@ -83,38 +92,44 @@ func toast(t: String, secs := 3.0) -> void:
 	_toast_t = secs
 
 
+## The big centred line ("You fell"); "" hides it.
+func big(t: String) -> void:
+	big_label.text = t
+
+
+func big_text() -> String:
+	return big_label.text
+
+
+func lock_shown() -> bool:
+	return lock_label.visible
+
+
 func _process(delta: float) -> void:
 	if player == null:
 		return
 	var vs := get_viewport_rect().size
 	_hurt = maxf(0.0, _hurt - delta * 0.8)
 	var low := 0.0
-	if player.hp < player.max_hp * 0.35:
+	if player.hp < player.max_hp * 0.35 and not player.dead:
 		low = 0.25 + 0.1 * sin(Time.get_ticks_msec() / 220.0)
 	(hurt_rect.material as ShaderMaterial).set_shader_parameter("amount", maxf(_hurt, low))
 	_flash = maxf(0.0, _flash - delta * 2.5)
 	flash_rect.color.a = _flash
-	obj_label.text = main.objective_text()
 	prompt_label.text = player.prompt
 	prompt_label.position = Vector2(vs.x / 2 - 200, vs.y - 120)
 	prompt_label.size = Vector2(400, 30)
 	_toast_t -= delta
 	toast_label.visible = _toast_t > 0.0
-	toast_label.position = Vector2(vs.x / 2 - 300, vs.y * 0.22)
-	toast_label.size = Vector2(600, 30)
-	if player.no_guns:
-		weapon_label.text = "Fists"
-		ammo_label.text = ""
-	elif player.weapon == "pistol":
-		weapon_label.text = "Pistol  ·  %s" % ("suppressor %d" % player.suppressor if player.suppressor > 0 else "suppressor worn out")
-		ammo_label.text = "%d  /  %d" % [player.mag, player.reserve] if player.reloading <= 0.0 else "Reloading"
-	else:
-		weapon_label.text = "Fists  ·  2 pistol"
-		ammo_label.text = ""
-	weapon_label.position = Vector2(vs.x - 328, vs.y - 92)
-	weapon_label.size = Vector2(300, 20)
-	ammo_label.position = Vector2(vs.x - 328, vs.y - 68)
-	ammo_label.size = Vector2(300, 36)
+	toast_label.position = Vector2(vs.x / 2 - 420, vs.y * 0.2)
+	toast_label.size = Vector2(840, 30)
+	big_label.position = Vector2(vs.x / 2 - 300, vs.y * 0.36)
+	big_label.size = Vector2(600, 60)
+	lock_label.visible = not player.lock.is_empty()
+	lock_label.position = Vector2(vs.x / 2 - 150, vs.y * 0.64 - 30)
+	lock_label.size = Vector2(300, 24)
+	help_label.position = Vector2(vs.x - 628, vs.y - 40)
+	help_label.size = Vector2(600, 20)
 	queue_redraw()
 
 
@@ -123,78 +138,54 @@ func _draw() -> void:
 		return
 	var vs := get_viewport_rect().size
 	var c := vs / 2
-	# health and stamina, bottom left
+	# health, guard and knives, bottom left
 	var x := 28.0
 	var y := vs.y - 52.0
-	draw_rect(Rect2(x, y, 200, 4), Color(1, 1, 1, 0.18))
+	draw_rect(Rect2(x, y, LINE_W, 4), Color(1, 1, 1, 0.18))
 	var hc := Color(1, 1, 1, 0.92) if player.hp > player.max_hp * 0.35 else Color(0.95, 0.3, 0.25)
-	draw_rect(Rect2(x, y, 200 * player.hp / player.max_hp, 4), hc)
-	draw_rect(Rect2(x, y + 9, 200, 2), Color(1, 1, 1, 0.1))
-	draw_rect(Rect2(x, y + 9, 200 * player.stamina / 100.0, 2), Color(1, 1, 1, 0.45))
-	# how visible you are: a small light meter (not in the arena, where nobody is hiding)
-	var vis := player.visibility
-	if not player.arena:
-		draw_string(font, Vector2(x, y - 14), "Hidden" if vis < 0.3 else ("Exposed" if vis > 0.6 else "Dim light"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.6))
-		for i in 10:
-			var on := float(i) / 10.0 < vis
-			draw_rect(Rect2(x + 90 + i * 11, y - 23, 8, 8), Color(1, 1, 1, 0.85 if on else 0.14))
-	# combo count, right of centre
-	if player.combo_hits >= 2:
-		var cy := vs.y * 0.42
-		draw_string(font, Vector2(vs.x - 160, cy), "%d" % player.combo_hits, HORIZONTAL_ALIGNMENT_RIGHT, 110, 34, Color(1, 1, 1, 0.95))
-		draw_string(font, Vector2(vs.x - 160, cy + 20), "hits", HORIZONTAL_ALIGNMENT_RIGHT, 110, 13, Color(1, 1, 1, 0.6))
-		var k := clampf(player.combo_clock / 2.5, 0.0, 1.0)
-		draw_rect(Rect2(vs.x - 110, cy + 28, 60, 2), Color(1, 1, 1, 0.15))
-		draw_rect(Rect2(vs.x - 110, cy + 28, 60 * k, 2), Color(1, 1, 1, 0.7))
-	# crosshair
-	if player.weapon == "pistol" and not player.is_down:
-		var gap := 5.0 + (player.spread * 260.0) + (0.0 if player.aiming else 10.0)
-		var col := Color(1, 1, 1, 0.9 if player.aiming else 0.55)
-		for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
-			draw_line(c + d * gap, c + d * (gap + 7), col, 1.5)
-		draw_circle(c, 1.3, col)
-	elif not player.is_down:
-		draw_circle(c, 2.0, Color(1, 1, 1, 0.35))
+	draw_rect(Rect2(x, y, LINE_W * clampf(player.hp / player.max_hp, 0, 1), 4), hc)
+	draw_rect(Rect2(x, y + 9, LINE_W, 2), Color(1, 1, 1, 0.1))
+	var broken: bool = player.broken_t > 0.0
+	var ga := 0.25 + 0.2 * sin(Time.get_ticks_msec() / 60.0) if broken else 0.55
+	draw_rect(Rect2(x, y + 9, LINE_W * clampf(player.guard / player.max_guard, 0, 1), 2), Color(1, 1, 1, ga))
+	for i in Player.KNIVES:
+		var on: bool = i < player.knives
+		draw_rect(Rect2(x + LINE_W + 16 + i * 7, y - 2, 2, 12), Color(1, 1, 1, 0.85 if on else 0.15))
+	# a faint dot where a knife goes with nobody to aim at
+	if not player.dead:
+		draw_circle(c, 2.0, Color(1, 1, 1, 0.3))
 	var cam := player.cam
-	# a white bolt over anyone winding up a swing you can counter
 	for g in get_tree().get_nodes_in_group("guards"):
-		if not g.counterable():
+		if not (g is Guard) or g.dead:
 			continue
-		var hp3: Vector3 = g.head_pos() + Vector3(0, 0.38, 0)
-		if cam.is_position_behind(hp3):
+		var top: Vector3 = g.head_pos() + Vector3(0, 0.38, 0)
+		if cam.is_position_behind(top):
 			continue
-		_bolt(cam.unproject_position(hp3), 11.0)
-	# detection arcs around the centre, pointing at each guard who is noticing you
-	for g in get_tree().get_nodes_in_group("guards"):
-		if g.is_down or g.brawl or (g.meter < 0.03 and g.state != Guard.ALERT):
-			continue
-		var to: Vector3 = g.global_position - player.global_position
-		var local := cam.global_transform.basis.inverse() * to
-		var ang := atan2(local.x, -local.z)
-		var m: float = 1.0 if g.state == Guard.ALERT else g.meter
-		var colr := Color(1, 1, 1, 0.35 + 0.5 * m)
-		if g.state == Guard.ALERT:
-			colr = Color(1.0, 0.28, 0.22, 0.95)
-		elif m > 0.6 or g.state == Guard.SEARCH:
-			colr = Color(1.0, 0.72, 0.3, 0.9)
-		var r := 74.0
-		var w := 0.32
-		var a0 := ang - PI / 2 - w / 2
-		draw_arc(c, r, a0, a0 + w, 12, Color(1, 1, 1, 0.12), 3.0)
-		draw_arc(c, r, a0, a0 + w * clampf(m, 0.05, 1.0), 12, colr, 3.0)
-	# objective marker
-	var target: Vector3 = main.objective_world()
-	if target != Vector3.ZERO and not cam.is_position_behind(target):
-		var sp := cam.unproject_position(target)
-		sp.x = clampf(sp.x, 40, vs.x - 40)
-		sp.y = clampf(sp.y, 40, vs.y - 40)
-		var dist := int(player.global_position.distance_to(target))
-		var pts := PackedVector2Array([sp + Vector2(0, -7), sp + Vector2(7, 0), sp + Vector2(0, 7), sp + Vector2(-7, 0)])
-		draw_polyline(pts + PackedVector2Array([pts[0]]), Color(1, 1, 1, 0.85), 1.5)
-		draw_string(font, sp + Vector2(-30, 24), "%d m" % dist, HORIZONTAL_ALIGNMENT_CENTER, 60, 12, Color(1, 1, 1, 0.7))
+		var sp := cam.unproject_position(top)
+		# the bolt: a blow is coming; two of them: one that can't be blocked
+		var w: int = g.warn()
+		if w == 1:
+			_bolt(sp, 11.0)
+		elif w == 2:
+			_bolt(sp + Vector2(-7, 0), 11.0)
+			_bolt(sp + Vector2(7, 0), 11.0)
+		# the guard of the one you're fighting, once it has been touched
+		if g == player.lock_target and (g.guard < g.max_guard or g.hp < g.max_hp or g.armour < g.max_armour):
+			var ly := sp.y + 18.0
+			draw_rect(Rect2(sp.x - ENEMY_W / 2, ly, ENEMY_W, 2), Color(1, 1, 1, 0.15))
+			var ea := 0.9 if g.broken_t <= 0.0 else 0.35
+			draw_rect(Rect2(sp.x - ENEMY_W / 2, ly, ENEMY_W * clampf(g.guard / g.max_guard, 0, 1), 2), Color(1, 1, 1, ea))
+	# the blade lock: push the marker to the right end
+	if not player.lock.is_empty():
+		var mw := 280.0
+		var my := vs.y * 0.64
+		var k: float = clampf(player.lock.meter, 0, 1)
+		draw_rect(Rect2(c.x - mw / 2, my, mw, 4), Color(1, 1, 1, 0.18))
+		draw_rect(Rect2(c.x - mw / 2, my, mw * k, 4), Color(1, 1, 1, 0.92))
+		draw_rect(Rect2(c.x - 1, my - 4, 2, 12), Color(1, 1, 1, 0.5))
 
 
-## The counter cue: a small lightning bolt, white with a dark edge so it reads on any background.
+## The warning: a small lightning bolt, white with a dark edge so it reads on any background.
 func _bolt(at: Vector2, size: float) -> void:
 	var shape := [Vector2(-0.15, -1.0), Vector2(0.55, -1.0), Vector2(0.12, -0.12), Vector2(0.6, -0.12),
 		Vector2(-0.4, 1.15), Vector2(-0.05, 0.18), Vector2(-0.55, 0.18)]

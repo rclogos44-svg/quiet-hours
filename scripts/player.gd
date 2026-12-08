@@ -36,6 +36,7 @@ const CAM_FINISH := 2.2
 ## Throwing knives: how many you carry, how far one looks for a target near where the camera
 ## looks, and when in the throw it leaves the hand (Throw_Knife's hit).
 const KNIVES := 5
+const GET_UP_GRACE := 1.0      # after getting back up, blows miss for this long
 const KNIFE_RANGE := 18.0
 const KNIFE_CONE := 0.45
 const KNIFE_RELEASE := 0.3
@@ -175,8 +176,6 @@ func _physics_process(delta: float) -> void:
 	_combat(delta)
 	_animate()
 	_camera(delta)
-	if level:
-		level.follow_rain(global_position, cam.global_position)
 
 
 func _timers(delta: float) -> void:
@@ -512,12 +511,39 @@ func on_cut_result(outcome: String, c: Dictionary, target: Actor) -> void:
 func die(from: Actor, fall: String) -> void:
 	if dead:
 		return
-	_abort_lock()
+	abort_lock()
 	_cancel_throw()
 	super.die(from, fall)
 	changed.emit()
 	if main and main.has_method("player_died"):
 		main.player_died()
+
+
+## Back up after a fall (on the baseplate): full health and guard, solid again, a moment of
+## grace to stand, and the sword back in hand (the dropped one goes).
+func get_up() -> void:
+	if not dead:
+		return
+	dead = false
+	is_down = false
+	hp = max_hp
+	guard = max_guard
+	broken_t = 0.0
+	open_t = 0.0
+	act = {}
+	invuln = GET_UP_GRACE
+	hurt_t = 0.0
+	col.disabled = false
+	collision_layer = 2
+	anim.revive()
+	if weapon == null or not is_instance_valid(weapon) or not model.is_ancestor_of(weapon):
+		if weapon and is_instance_valid(weapon):
+			weapon.queue_free()
+		weapon = Weapons.katana()
+		CharBuilder.attach(model, "hand_r", weapon)
+		weapon.transform = PoseAnim.grip_xform("r")
+	set_drawn(true)
+	changed.emit()
 
 
 ## A tiny freeze on contact that sells the blow.
@@ -549,7 +575,7 @@ func begin_lock(g: Actor) -> void:
 func _lock_tick(delta: float) -> void:
 	var g = lock.enemy
 	if g == null or not is_instance_valid(g) or g.dead:
-		_abort_lock()
+		abort_lock()
 		return
 	var fire_down: bool = ctl.fire
 	var presses := 1 if fire_down and not _fire_was else 0
@@ -588,7 +614,7 @@ func end_lock(won: bool) -> void:
 
 
 ## The enemy died or vanished mid-lock: let go and stand ready.
-func _abort_lock() -> void:
+func abort_lock() -> void:
 	if lock.is_empty():
 		return
 	lock = {}

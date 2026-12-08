@@ -1,46 +1,61 @@
 # Quiet Hours
 
-A third-person stealth game in Godot 4.5. Pier 9, at night in the rain: get into the warehouse,
-copy the ledger in the office and leave by boat. Stay in the dark, take guards down from
-behind, brawl, or use the suppressed pistol. Earn skill points for each run.
+A third-person samurai sword-fighting game in Godot 4.5, being built up in stages. This
+stage is the fighting only: a ronin on a bare lit baseplate, and every kind of enemy to spawn
+and fight. No story yet.
 
-Brawl mode (on the title screen) drops you on a bare lit baseplate, fists only, against waves
-of unarmed fighters.
-
-## Fighting
-- Left click strikes the enemy you push toward (or the one in front of the camera) and closes
-  the gap. The chain mixes jabs, crosses, hooks, uppercuts and kicks; hits build a combo.
-- Near an enemy you square up in a boxing stance and step around them; they circle you the same
-  way. Every blow has its own reaction (head snapped back, knocked sideways, folded, stumbling)
-  and pushes the one it lands on back.
-- Press in time with the blows. Mashing loses the rhythm and the combo. Three clean jabs and
-  they cover up and punch back; a heavy blow (uppercut, kick) breaks the cover and rocks them.
-- A white bolt over a head means a jab or a haymaker is coming: right click then to counter.
-  Hold right click to block. Space dodges. From wave 3, three can come at you at once.
-- Firing turns the body to the aim first, so the gun always points where the shot goes.
-- F takes down whoever fits the moment: from behind a body slam or a backbreaker over the knee,
-  sprinting a flying kick or a superman punch, a dazed enemy or a 5-hit combo a knockout punch,
-  and with the pistol out a pistol whip.
+The earlier modern stealth game (Pier 9, guns and fists) is at commit `4a09e75` on `main`
+(tagged `modern-final`).
 
 Play in the browser: https://claude.ai/artifact/DbGrnqQHToXki3MtFunZ1d
 
+## Fighting
+- Mostly automatic: you choose when and what kind of blow, the game picks the angle, the
+  target (the one you push toward, or the one in front of the camera) and the step to reach it.
+- Left click taps chain four light cuts (kesa, kiriage, shomen, tsuki). Hold it for a heavy cut.
+  Mashing loses the rhythm: the chain fumbles and enemies parry more for a moment.
+- Right click as a blow lands parries it and throws the attacker open. Held, it blocks at the
+  height the blow comes in. Blocks cost guard; with no guard left you are broken for a moment.
+  Space dodges.
+- The white bolt over a head means a blow is coming. Two bolts: the samurai's crush, which
+  breaks any block. Parry it or dodge it.
+- A broken enemy can be finished: F.
+- Q throws a knife (you carry five) at the enemy you face, or where the camera looks. Only a
+  dodge avoids one, and it stops what the enemy was doing. Walk over a knife to pick it up.
+- Now and then a blocked heavy cut locks the blades. Spam left click to push them over.
+- A little blood on a clean cut, and it marks the ground.
+
+## The enemies
+- **Swordsman**: blocks, parries and dodges, and chains cuts.
+- **Spearman**: keeps you at the end of his spear.
+- **Samurai**: heavy armour soaks cuts and comes off in pieces; his crush can't be blocked.
+- **Archer**: keeps his distance and shoots. Block, parry or dodge the arrows.
+
+At most two cut at you at once; the rest circle and wait their turn.
+
 ## Controls
-WASD move · Mouse look · Shift sprint · Alt walk · C crouch · F takedown · E use · Space dodge
-Left click strike / fire · Right click counter, block / aim · 1 / 2 fists / pistol · R reload · P pause
+WASD move · Mouse look · Shift sprint · Alt walk · C crouch · Space dodge
+Left click cut, hold for heavy · Right click parry, hold to block · Q knife · F finish · P pause
+On the baseplate: 1 swordsman · 2 spearman · 3 samurai · 4 archer · 0 clear · R heal.
+When you fall you get back up after two seconds.
 
 ## Run and test
 - Open `project.godot` in Godot 4.5 (Compatibility renderer) and press Play.
-- Playtest: `godot --headless --fixed-fps 60 -s tests/playtest.gd` (prints a one-line summary).
-- Combat playtest (in the brawl arena): `godot --headless --fixed-fps 60 -s tests/combat.gd`.
-- Fight screenshots: `xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 --fixed-fps 60 -s tests/brawl_shots.gd -- OUT_DIR`
-- A move's contact sheet: `xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 -s tools/anim_sheet.gd -- OUT_DIR T_Slam`
-- The fight moves and takedowns are keyframed poses in `scripts/moves.gd`, solved and baked by `scripts/pose_anim.gd`.
-- Screenshots: `xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 -s tests/shots.gd -- OUT_DIR`
+- Sword fighting: `godot --headless --fixed-fps 60 -s tests/sword.gd`
+- The moves and the rules of a duel: `godot --headless --fixed-fps 60 -s tests/moves_check.gd`
+- The baseplate (spawning, clearing, falling, the HUD): `godot --headless --fixed-fps 60 -s tests/baseplate.gd`
+- Each prints only problems and a one-line summary.
+- The fighters: `xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 -s tools/render_fighters.gd -- OUT_DIR`
+- Blood, sparks, the knife and the bow string up close: `xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 --fixed-fps 60 -s tools/render_fx.gd -- OUT_DIR`
+- A move's contact sheet: `xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 -s tools/anim_sheet.gd -- OUT_DIR C_Kesa`
+- The moves are keyframed poses in `scripts/moves.gd`, solved and baked by `scripts/pose_anim.gd`;
+  the rules of a duel are in `scripts/duel.gd`.
 - Web build for an artifact: `tools/pack_web.sh OUT_DIR` (needs the Web export templates).
-- `tools/make_assets.py` makes the sound effects and the generated textures; `tools/bake_outfits.py` paints the clothes onto the character textures.
+- `tools/make_assets.py` makes the sound effects (nothing hums) and the generated textures;
+  `tools/bake_outfits.py` paints the clothes onto the character textures.
 
 ## Credits
 - Characters and animations: Quaternius, Universal Base Characters and Universal Animation Library (CC0, `assets/chars/LICENSE_CC0.txt`).
 - Textures: Poly Haven (CC0).
 - Font: Inter by The Inter Project Authors (SIL Open Font License 1.1, `assets/fonts/LICENSE_OFL.txt`).
-- Sound effects and the chain-link and cardboard textures are generated by `tools/make_assets.py`.
+- Sound effects and the generated textures are made by `tools/make_assets.py`.
