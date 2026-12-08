@@ -1,7 +1,24 @@
 class_name Actor
 extends CharacterBody3D
 ## Shared body for the player and the guards: dressed model, layered animation, spine twist,
-## a pistol in the right hand, health, hit reactions, knock-out and death.
+## the weapon in hand, and the fighting core: moves with root motion and a lunge to contact,
+## cuts resolved by Duel (dodge, parry, block, guard break, clean), guard, armour, death.
+
+signal fell
+
+## Health and armour by kind. The ronin is the player.
+const KINDS := {
+	"ronin": {"hp": 100.0}, "swordsman": {"hp": 60.0}, "spearman": {"hp": 55.0},
+	"samurai": {"hp": 70.0, "armour": 80.0}, "archer": {"hp": 25.0},
+}
+## A cut lands if its target is within the contact distance plus this, and in front.
+const CUT_SLACK := 0.6
+## The longest lunge a cut adds to reach its target.
+const MAX_LUNGE := 2.5
+## How long an attacker whose cut was parried stays thrown open.
+const OPEN_SECS := 0.8
+## A broken fighter gets this share of a full guard back when the stagger ends.
+const GUARD_AFTER_BROKEN := 0.4
 
 const GRIP_BASIS := Basis(Vector3(-0.999108, 0.024374, -0.034486), Vector3(-0.027735, 0.237099, 0.97109), Vector3(0.031846, 0.971181, -0.236212))
 const GRIP_POS := Vector3(-0.030063, 0.087997, 0.032114)
@@ -27,12 +44,31 @@ var weapon: Node3D           # what the main hand holds: katana, yari or yumi
 var saya: Node3D             # the scabbard on the left hip (katana users)
 var sheathed_hilt: Node3D    # the katana shown in its scabbard
 var drawn := true
+var guard := 100.0
+var max_guard := 100.0
+var armour := 0.0
+var max_armour := 0.0
+var parts_lost := 0
+var broken_t := 0.0          # staggered and open after the guard ran out
+var open_t := 0.0            # thrown open after a cut was parried: no defence
+var act := {}                # the move under way: cut, recoil, react, parry, broken, dodge...
+var blocking := false
+var block_zone := "M"
+var parry_at := -9.0         # clock time of the last parry press
+var invuln := 0.0            # dodging: nothing lands
+var clock := 0.0             # this fighter's own time, advanced by act_step
+var _calm := 0.0             # seconds since the last blow, for the guard to refill
 
 
 ## Dress the body as a samurai fighter of this kind and arm it.
 func setup_fighter(k: String) -> void:
 	kind = k
 	style = {"spearman": "Sp", "archer": "Bow"}.get(k, "")
+	var st: Dictionary = KINDS.get(k, KINDS["ronin"])
+	max_hp = st["hp"]
+	hp = max_hp
+	max_armour = st.get("armour", 0.0)
+	armour = max_armour
 	model = CharBuilder.build_fighter(k)
 	model.rotation.y = PI  # models face +Z; Godot forward is -Z
 	add_child(model)
@@ -229,3 +265,271 @@ func face_dir(d: Vector3, delta: float, rate := 10.0) -> void:
 func set_collision_down() -> void:
 	col.disabled = true
 	collision_layer = 0
+
+
+# ---------------------------------------------------------------- the fighting core
+
+func is_player() -> bool:
+	return kind == "ronin"
+
+
+func is_open() -> bool:
+	return open_t > 0.0
+
+
+func flat_to(n: Node3D) -> Vector3:
+	var d := n.global_position - global_position
+	d.y = 0.0
+	return d
+
+
+## Can this fighter block or parry right now? Not mid-cut, staggered, broken or thrown open.
+func can_defend() -> bool:
+	return not dead and broken_t <= 0.0 and open_t <= 0.0 and not (act.get("kind", "") in ["cut", "react", "broken", "recoil"])
+
+
+func set_block(on: bool, zone := "M") -> void:
+	if on and (style == "Bow" or not can_defend()):
+		on = false
+	if on:
+		block_zone = zone
+		anim.upper("SpBlk_M" if style == "Sp" else Moves.BLOCKS.get(zone, "Blk_M"))
+	elif blocking:
+		anim.upper("")
+	blocking = on
+
+
+func press_parry() -> void:
+	parry_at = clock
+
+
+## Start a move. Root motion comes from its move channel; a cut with opts.contact also lunges
+## so the target stands at that distance when it lands (never into a target already closer).
+## opts: contact, cut (a Duel cut), speed, len (for loops).
+func play_act(name: String, act_kind: String, target: Actor = null, opts := {}) -> void:
+	var md: Dictionary = Moves.all().get(name, {})
+	var speed: float = opts.get("speed", 1.0)
+	var yaw := rotation.y
+	if target:
+		var to := flat_to(target)
+		if to.length() > 0.01:
+			yaw = atan2(-to.x, -to.z)
+			# a target well off to the side gets a quick turn now; a small one is steered
+			if absf(angle_difference(rotation.y, yaw)) > 1.0:
+				rotation.y = lerp_angle(rotation.y, yaw, 0.6)
+	var hit: float = md.get("hit", -1.0)
+	var length: float = opts.get("len", md.get("len", 0.5))
+	act = {"name": name, "kind": act_kind, "target": target, "t": 0.0, "speed": speed,
+		"hit": hit / speed if hit >= 0.0 else -1.0, "len": length / speed, "yaw": yaw,
+		"start": global_position, "extra": 0.0, "done": hit < 0.0, "md": md,
+		"cut": opts.get("cut", {}), "contact": opts.get("contact", 0.0)}
+	if target and opts.has("contact") and hit >= 0.0 and not md.is_empty():
+		var base := PoseAnim.sample(md, hit, "move").z
+		act.extra = clampf(flat_to(target).length() - float(opts.contact) - base, -maxf(base, 0.0), MAX_LUNGE)
+	anim.full_once(name, speed)
+
+
+## Timers, guard refill, and the move under way. The subclasses call this every physics frame.
+func act_step(delta: float) -> void:
+	clock += delta
+	invuln = maxf(invuln - delta, 0.0)
+	open_t = maxf(open_t - delta, 0.0)
+	if broken_t > 0.0:
+		broken_t -= delta
+		if broken_t <= 0.0:
+			broken_t = 0.0
+			guard = maxf(guard, max_guard * GUARD_AFTER_BROKEN)
+	_calm += delta
+	if _calm > Duel.GUARD_WAIT and broken_t <= 0.0 and not dead:
+		guard = minf(max_guard, guard + Duel.GUARD_REGEN * delta)
+	if act.is_empty() or dead:
+		return
+	act.t += delta
+	var t: float = act.t
+	var tg: Actor = act.target if is_instance_valid(act.target) else null
+	var off := Vector3.ZERO
+	if not act.md.is_empty():
+		off = PoseAnim.sample(act.md, minf(t, act.len) * act.speed, "move")
+	var extra: float = act.extra * smoothstep(0.0, 1.0, clampf(t / act.hit, 0.0, 1.0)) if act.hit > 0.0 else 0.0
+	var want: Vector3 = act.start + Basis(Vector3.UP, act.yaw) * Vector3(-off.x, 0.0, -(off.z + extra))
+	var v := (want - global_position) / maxf(delta, 0.001)
+	velocity = Vector3(v.x, 0.0 if is_on_floor() else velocity.y - 9.8 * delta, v.z)
+	move_and_slide()
+	if act.kind == "cut":
+		if tg and t < act.hit:
+			face_dir(flat_to(tg), delta, 22.0)
+	else:
+		rotation.y = lerp_angle(rotation.y, act.yaw, clampf(20.0 * delta, 0.0, 1.0))
+	if not act.done and t >= act.hit:
+		act.done = true
+		var was: Dictionary = act
+		_act_hit()
+		if act != was:
+			return
+	if t >= act.len:
+		_end_act()
+
+
+func _end_act() -> void:
+	act = {}
+	anim.stop_full()
+	velocity = Vector3.ZERO
+
+
+## The cut under way reaches its hit: it lands on the target if the target is still there.
+func _act_hit() -> void:
+	if act.kind != "cut":
+		return
+	var tg: Actor = act.target if is_instance_valid(act.target) else null
+	var c: Dictionary = act.cut
+	if tg == null or tg.dead or c.is_empty():
+		return
+	var to := flat_to(tg)
+	if to.length() > float(act.contact) + CUT_SLACK or forward().dot(to.normalized()) < 0.3:
+		return
+	var o := tg.take_cut(c, self)
+	on_cut_result(o, c, tg)
+
+
+## What a defender sends to Duel.outcome.
+func defend_state(attacker: Actor) -> Dictionary:
+	var to := flat_to(attacker)
+	var facing := forward().dot(to.normalized()) if to.length() > 0.01 else 1.0
+	var ok := can_defend()
+	return {"blocking": blocking and ok, "parry_age": clock - parry_at if ok and parry_at >= 0.0 else -1.0,
+		"dodging": invuln > 0.0, "guard": guard, "facing": facing}
+
+
+## A cut lands on this fighter. Returns the outcome (or "none" once dead).
+func take_cut(c: Dictionary, from: Actor) -> String:
+	if dead:
+		return "none"
+	var st := defend_state(from)
+	var o := Duel.outcome(c, st)
+	var zone: String = c.get("zone", "M")
+	var at := zone_world(zone)
+	var dir := -flat_to(from).normalized()
+	_calm = 0.0
+	match o:
+		"parried":
+			parry_at = -9.0
+			if style == "Sp":
+				play_act("SpBlk_M", "parry", from, {"len": 0.4})
+			else:
+				play_act(Moves.PARRIES.get(zone, "Par_M"), "parry", from)
+			_fx("clash", at, dir)
+		"blocked":
+			guard -= float(c["guard"])
+			_fx("clash", at, dir)
+		"guard_break":
+			_fx("clash", at, dir)
+			break_guard()
+		"clean":
+			var d := Duel.damage(c, armour)
+			if armour > 0.0:
+				armour = maxf(armour - d.y, 0.0)
+				_shed_armour()
+				_fx("clash", at, dir)
+			hp -= d.x
+			_fx("blood", at, dir)
+			if hp <= 0.0:
+				die(from, "Die_Back" if st["facing"] > 0.0 else "Die_Fwd")
+			else:
+				var z := "M" if zone == "H" else zone
+				play_act(("Sp" if style == "Sp" else "") + "R_Cut_" + z, "react", from)
+	return o
+
+
+## The attacker hears how its cut went: a blocked blade recoils; a parried one is thrown open.
+func on_cut_result(outcome: String, c: Dictionary, target: Actor) -> void:
+	match outcome:
+		"blocked":
+			play_act(String(c["anim"]) + "_Bounce", "recoil", target)
+		"parried":
+			play_act(String(c["anim"]) + "_Parried", "recoil", target)
+			open_t = OPEN_SECS
+			guard -= Duel.PARRIED_GUARD
+			_calm = 0.0
+			if guard <= 0.0:
+				break_guard()
+
+
+## The guard runs out: staggered and open for a moment.
+func break_guard() -> void:
+	set_block(false)
+	guard = 0.0
+	parry_at = -9.0
+	var secs: float = Duel.BROKEN_SECS["player" if is_player() else "enemy"]
+	broken_t = secs
+	var n := ("Sp" if style == "Sp" else "") + "Broken"
+	var md: Dictionary = Moves.all()[n]
+	play_act(n, "broken", null, {"speed": float(md["len"]) / secs})
+
+
+func die(from: Actor, fall: String) -> void:
+	if dead:
+		return
+	dead = true
+	is_down = true
+	hp = 0.0
+	act = {}
+	blocking = false
+	broken_t = 0.0
+	anim.upper("")
+	anim.stop_full(0.1)
+	anim.down(fall)
+	set_collision_down()
+	_drop(weapon)
+	fell.emit()
+
+
+## Armour pieces come off as the armour wears down: one at 66%, another at 33%.
+func _shed_armour() -> void:
+	if max_armour <= 0.0:
+		return
+	var want := 0
+	if armour <= max_armour * 0.66:
+		want = 1
+	if armour <= max_armour * 0.33:
+		want = 2
+	var parts: Array = model.get_meta("armour_parts", [])
+	while parts_lost < want and parts_lost < parts.size():
+		_drop(parts[parts_lost])
+		parts_lost += 1
+
+
+## Let go of a piece (the sword, an armour plate): it falls and lies flat on the ground.
+func _drop(n: Node3D) -> void:
+	if n == null or not is_instance_valid(n) or not is_inside_tree() or not model.is_ancestor_of(n):
+		return
+	var gt := n.global_transform
+	n.get_parent().remove_child(n)
+	n.name = "Dropped" + String(n.name)
+	get_parent().add_child(n, true)
+	n.global_transform = gt
+	var along := Vector3(gt.basis.y.x, 0.0, gt.basis.y.z)
+	if along.length() < 0.05:
+		along = Vector3(gt.basis.z.x, 0.0, gt.basis.z.z)
+	along = along.normalized() if along.length() > 0.001 else Vector3.FORWARD
+	# its thin side (x) down, its length along the ground
+	var lie := Basis(Vector3.UP, along, Vector3.UP.cross(along))
+	var end := Transform3D(lie, Vector3(gt.origin.x, global_position.y + 0.03, gt.origin.z))
+	var tw := n.create_tween()
+	tw.tween_property(n, "global_transform", end, 0.45).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+
+
+## A zone's contact point (Moves.ZONE_PT, in this fighter's own space) in the world.
+func zone_world(zone: String) -> Vector3:
+	var p: Vector3 = Moves.ZONE_PT.get(zone, Moves.ZONE_PT["M"])
+	return global_transform * Vector3(-p.x, p.y, -p.z)
+
+
+## Sparks where blades meet, blood on a clean cut. Placeholders until the effects pass.
+func _fx(what: String, at: Vector3, dir: Vector3) -> void:
+	if not is_inside_tree():
+		return
+	match what:
+		"clash":
+			Fx.impact(get_parent(), at, dir, false)
+		"blood":
+			Fx.burst(get_parent(), at, dir, true)
