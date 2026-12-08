@@ -63,6 +63,7 @@ var _calm := 0.0             # seconds since the last blow, for the guard to ref
 ## Dress the body as a samurai fighter of this kind and arm it.
 func setup_fighter(k: String) -> void:
 	kind = k
+	add_to_group("fighters")
 	style = {"spearman": "Sp", "archer": "Bow"}.get(k, "")
 	var st: Dictionary = KINDS.get(k, KINDS["ronin"])
 	max_hp = st["hp"]
@@ -305,7 +306,9 @@ func press_parry() -> void:
 
 ## Start a move. Root motion comes from its move channel; a cut with opts.contact also lunges
 ## so the target stands at that distance when it lands (never into a target already closer).
-## opts: contact, cut (a Duel cut), speed, len (for loops).
+## opts: contact, cut (a Duel cut), speed, len (for loops), track (turn to the target until
+## this time, then the blow is committed; the hit by default), dest (a paired move: first a
+## quick step to this spot).
 func play_act(name: String, act_kind: String, target: Actor = null, opts := {}) -> void:
 	var md: Dictionary = Moves.all().get(name, {})
 	var speed: float = opts.get("speed", 1.0)
@@ -322,11 +325,28 @@ func play_act(name: String, act_kind: String, target: Actor = null, opts := {}) 
 	act = {"name": name, "kind": act_kind, "target": target, "t": 0.0, "speed": speed,
 		"hit": hit / speed if hit >= 0.0 else -1.0, "len": length / speed, "yaw": yaw,
 		"start": global_position, "extra": 0.0, "done": hit < 0.0, "md": md,
-		"cut": opts.get("cut", {}), "contact": opts.get("contact", 0.0)}
+		"cut": opts.get("cut", {}), "contact": opts.get("contact", 0.0),
+		"track": float(opts.get("track", hit)) / speed if hit >= 0.0 else 0.0}
+	if opts.has("dest"):
+		act.dest = opts.dest
 	if target and opts.has("contact") and hit >= 0.0 and not md.is_empty():
-		var base := PoseAnim.sample(md, hit, "move").z
-		act.extra = clampf(flat_to(target).length() - float(opts.contact) - base, -maxf(base, 0.0), MAX_LUNGE)
+		act.base_z = PoseAnim.sample(md, hit, "move").z
+		act.lunge = true
+		_aim_lunge(target)
 	anim.full_once(name, speed)
+
+
+## Point the lunge from where the move started at where the target stands now: its direction
+## and how much further it must go so the target is at the contact distance when it lands.
+## Never into a target already closer than that.
+func _aim_lunge(target: Actor) -> void:
+	var to: Vector3 = target.global_position - act.start
+	to.y = 0.0
+	if to.length() < 0.01:
+		return
+	act.yaw = atan2(-to.x, -to.z)
+	var base: float = act.base_z
+	act.extra = clampf(to.length() - float(act.contact) - base, -maxf(base, 0.0), MAX_LUNGE)
 
 
 ## Timers, guard refill, and the move under way. The subclasses call this every physics frame.
@@ -347,16 +367,22 @@ func act_step(delta: float) -> void:
 	act.t += delta
 	var t: float = act.t
 	var tg: Actor = act.target if is_instance_valid(act.target) else null
+	# until the blow is committed, the lunge homes on its target
+	if act.get("lunge", false) and tg and not tg.dead and t < act.track:
+		_aim_lunge(tg)
 	var off := Vector3.ZERO
 	if not act.md.is_empty():
 		off = PoseAnim.sample(act.md, minf(t, act.len) * act.speed, "move")
 	var extra: float = act.extra * smoothstep(0.0, 1.0, clampf(t / act.hit, 0.0, 1.0)) if act.hit > 0.0 else 0.0
-	var want: Vector3 = act.start + Basis(Vector3.UP, act.yaw) * Vector3(-off.x, 0.0, -(off.z + extra))
+	var base: Vector3 = act.start
+	if act.has("dest"):
+		base = act.start.lerp(act.dest, smoothstep(0.0, 1.0, clampf(t / 0.16, 0.0, 1.0)))
+	var want: Vector3 = base + Basis(Vector3.UP, act.yaw) * Vector3(-off.x, 0.0, -(off.z + extra))
 	var v := (want - global_position) / maxf(delta, 0.001)
 	velocity = Vector3(v.x, 0.0 if is_on_floor() else velocity.y - 9.8 * delta, v.z)
 	move_and_slide()
 	if act.kind == "cut":
-		if tg and t < act.hit:
+		if tg and t < act.track:
 			face_dir(flat_to(tg), delta, 22.0)
 	else:
 		rotation.y = lerp_angle(rotation.y, act.yaw, clampf(20.0 * delta, 0.0, 1.0))

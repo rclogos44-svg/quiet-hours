@@ -117,6 +117,20 @@ func _run() -> void:
 	await draw_cut_when_sheathed()
 	await body_faces_target_when_cutting()
 
+	await enemies_on_own_layer()
+	await two_attackers_max()
+	await enemies_block_parry_dodge()
+	await spear_keeps_reach()
+	await crush_breaks_block()
+	await crush_parryable()
+	await archer_keeps_distance_and_shoots()
+	await arrow_blockable()
+	await lock_rare_and_spammable()
+	await finisher_kills_broken()
+	await target_freed_mid_cut()
+	await cut_follows_moving_target()
+	await death_during_lock()
+
 	print("sword: %d passed, %d failed" % [passes, fails.size()])
 	quit(1 if fails.size() > 0 else 0)
 
@@ -548,3 +562,395 @@ func body_faces_target_when_cutting() -> void:
 			dot = p.forward().dot(flat(g.global_position - p.global_position).normalized())
 			break
 	check(dot > 0.9, "body_faces_target_when_cutting: facing dot %.2f at the hit" % dot)
+
+
+# --- Enemies with their own brains ---------------------------------------------
+
+## The player as in with_player, then real enemies (AI on) of these kinds at these spots.
+func with_enemies(list: Array) -> Array:
+	await with_player([])
+	var out := []
+	for e in list:
+		var g: CharacterBody3D = load("res://scripts/guard.gd").new()
+		g.position = e[1]
+		world.add_child(g)
+		g.setup_enemy(null, p, e[0])
+		var to: Vector3 = -flat(e[1])
+		g.rotation.y = atan2(-to.x, -to.z)
+		out.append(g)
+	p.max_hp = 9999.0
+	p.hp = 9999.0
+	await frames(2)
+	return out
+
+
+## Stop everything a fighter is doing (a blade lock too) and put it back to full guard,
+## square on.
+func calm(a, at: Vector3) -> void:
+	if "lock" in a and not a.lock.is_empty():
+		a.end_lock(true)
+	if "in_lock" in a:
+		a.in_lock = false
+	a.act = {}
+	a.anim.stop_full(0.0)
+	a.set_block(false)
+	a.broken_t = 0.0
+	a.open_t = 0.0
+	a.invuln = 0.0
+	a.guard = a.max_guard
+	a.global_position = at
+	a.velocity = Vector3.ZERO
+	var to: Vector3 = -flat(at) if at.length() > 0.01 else Vector3(0, 0, 1)
+	a.rotation.y = atan2(-to.x, -to.z)
+
+
+func enemies_on_own_layer() -> void:
+	var gs: Array = await with_enemies([["swordsman", Vector3(0, 0, 3.0)]])
+	var g = gs[0]
+	check(g.collision_layer == 4 and (p.collision_mask & 4) == 0, "enemies_on_own_layer: enemy layer %d, player mask %d" % [g.collision_layer, p.collision_mask])
+	await secs(1.0)
+	check(p.global_position.y < 0.1, "enemies_on_own_layer: the player stays on the ground (y %.2f)" % p.global_position.y)
+
+
+func two_attackers_max() -> void:
+	var list := []
+	for i in 5:
+		var a := TAU * i / 5.0
+		list.append(["swordsman", Vector3(sin(a), 0, cos(a)) * 3.0])
+	var gs: Array = await with_enemies(list)
+	var most := 0
+	var starts := 0
+	var was := {}
+	for f in 600:
+		await frames(1)
+		var n := 0
+		for g in gs:
+			var cutting: bool = g.act.get("kind", "") == "cut"
+			if cutting:
+				n += 1
+				if not was.get(g, false):
+					starts += 1
+			was[g] = cutting
+		most = maxi(most, n)
+	check(most <= 2, "two_attackers_max: %d attacked at once" % most)
+	check(starts >= 4, "two_attackers_max: they attack (%d cuts in 10 s)" % starts)
+
+
+## The player cuts g n times (square on, everyone calm before each); counts the outcomes.
+func outcomes_of(g, name: String, n: int) -> Dictionary:
+	var count := {}
+	for i in n:
+		calm(p, Vector3.ZERO)
+		calm(g, Vector3(0, 0, 2.4))
+		g.atk_cd = 99.0
+		await frames(2)
+		var c := Duel.cut(name, true)
+		p.play_act(name, "cut", g, {"contact": c["reach"], "cut": c})
+		var hp0: float = g.hp
+		var g0: float = g.guard
+		var o := "clean"
+		var chose := ""
+		for f in 90:
+			await frames(1)
+			if not p.act.get("done", false) and p.act.get("name", "") == name:
+				chose = g._def
+			if p.act.get("done", false) or p.act.get("name", "") != name:
+				break
+		await frames(2)
+		if g.in_lock or not p.lock.is_empty():
+			o = "blocked"       # blocked, then the blades locked
+		elif g.act.get("kind", "") == "dodge":
+			o = "dodged"
+		elif g.act.get("kind", "") == "parry":
+			o = "parried"
+		elif g.guard < g0 - 0.5:
+			o = "blocked"
+		elif g.hp < hp0:
+			o = "clean"
+		else:
+			o = "other"
+		count[o] = count.get(o, 0) + 1
+		var want: String = {"block": "blocked", "parry": "parried", "dodge": "dodged", "": "clean"}[chose]
+		if want == o:
+			count["kept"] = count.get("kept", 0) + 1
+		else:
+			print("  outcomes_of: chose '%s', got %s" % [chose, o])
+	return count
+
+
+## How often pick_defence chooses each defence over many rolls.
+func rolled(g, c: Dictionary, n: int) -> Dictionary:
+	var out := {"block": 0.0, "parry": 0.0, "dodge": 0.0, "": 0.0}
+	for i in n:
+		out[g.pick_defence(c)] += 1.0 / n
+	return out
+
+
+func enemies_block_parry_dodge() -> void:
+	var gs: Array = await with_enemies([["swordsman", Vector3(0, 0, 2.4)]])
+	var g = gs[0]
+	g.max_hp = 9999.0
+	g.hp = 9999.0
+	# the odds of each choice, over many rolls, against the table
+	var r := rolled(g, Duel.CUTS["C_Kesa"], 4000)
+	check(absf(r["block"] - 0.6) < 0.03 and absf(r["parry"] - 0.15) < 0.03 and r["dodge"] == 0.0, "enemies_block_parry_dodge: light cut odds %s" % [r])
+	r = rolled(g, Duel.CUTS["C_Heavy"], 4000)
+	check(absf(r["dodge"] - 0.3) < 0.03 and absf(r["parry"] - 0.15) < 0.03, "enemies_block_parry_dodge: heavy cut odds %s" % [r])
+	p.mashing_t = 99.0
+	r = rolled(g, Duel.CUTS["C_Kesa"], 4000)
+	p.mashing_t = 0.0
+	check(absf(r["parry"] - 0.45) < 0.03, "enemies_block_parry_dodge: parry odds while mashing %s" % [r])
+	# over real cuts each defence happens, at about the table's rate, and is what was chosen
+	var n := 40
+	var light := await outcomes_of(g, "C_Kesa", n)
+	var blk := float(light.get("blocked", 0)) / n
+	var par := float(light.get("parried", 0)) / n
+	check(light.get("blocked", 0) > 0 and light.get("parried", 0) > 0 and light.get("clean", 0) > 0, "enemies_block_parry_dodge: light cuts are blocked, parried and land %s" % [light])
+	check(absf(blk - 0.6) <= 0.2 and absf(par - 0.15) <= 0.15, "enemies_block_parry_dodge: rates block %.2f parry %.2f %s" % [blk, par, light])
+	check(light.get("kept", 0) >= n - 1, "enemies_block_parry_dodge: each defence chosen is the one that happens (%d of %d)" % [light.get("kept", 0), n])
+	var heavy := await outcomes_of(g, "C_Heavy", 30)
+	check(heavy.get("dodged", 0) > 0, "enemies_block_parry_dodge: heavy cuts get dodged %s" % [heavy])
+	check(heavy.get("kept", 0) >= 29, "enemies_block_parry_dodge: heavy: chosen defences happen (%d of 30)" % heavy.get("kept", 0))
+	# a broken enemy doesn't defend
+	var broken := 0
+	for i in 10:
+		calm(p, Vector3.ZERO)
+		calm(g, Vector3(0, 0, 2.4))
+		g.atk_cd = 99.0
+		g.broken_t = 5.0
+		await frames(2)
+		var c := Duel.cut("C_Kesa", true)
+		var hp0: float = g.hp
+		p.play_act("C_Kesa", "cut", g, {"contact": c["reach"], "cut": c})
+		for f in 60:
+			await frames(1)
+			if p.act.get("done", false):
+				break
+		if g.hp < hp0:
+			broken += 1
+	check(broken == 10, "enemies_block_parry_dodge: a broken enemy takes every cut (%d of 10)" % broken)
+
+
+func spear_keeps_reach() -> void:
+	var gs: Array = await with_enemies([["spearman", Vector3(0, 0, 3.6)]])
+	var g = gs[0]
+	var hits := []
+	var closest := 99.0
+	for f in 600:
+		await frames(1)
+		var d: float = flat(g.global_position - p.global_position).length()
+		closest = minf(closest, d)
+		if g.act.get("kind", "") == "cut" and g.act.get("done", false) and absf(g.act.t - g.act.hit) < 0.02:
+			hits.append(d)
+	check(hits.size() >= 1, "spear_keeps_reach: the spearman attacks (%d)" % hits.size())
+	var ok := true
+	for d in hits:
+		if absf(d - Moves.CONTACT["spear"]) > 0.2:
+			ok = false
+	check(ok, "spear_keeps_reach: thrusts land at %s m (want %.1f)" % [hits, Moves.CONTACT["spear"]])
+	check(closest > 1.9, "spear_keeps_reach: never closer than %.2f m" % closest)
+
+
+func crush_breaks_block() -> void:
+	var gs: Array = await with_enemies([["samurai", Vector3(0, 0, 2.6)]])
+	var g = gs[0]
+	p.ctl.aim = true
+	await frames(10)
+	g.attack("H_Crush")
+	check(g.warn() == 2, "crush_breaks_block: the crush shows the double bolt (%d)" % g.warn())
+	for f in 120:
+		await frames(1)
+		if g.act.get("done", false):
+			break
+	await frames(2)
+	check(p.broken_t > 0.0, "crush_breaks_block: the block breaks (broken_t %.2f)" % p.broken_t)
+	p.ctl.aim = false
+
+
+func crush_parryable() -> void:
+	var gs: Array = await with_enemies([["samurai", Vector3(0, 0, 2.6)]])
+	var g = gs[0]
+	g.attack("H_Crush")
+	var c: Dictionary = g.act.cut
+	await until_hit(g, c, 0.12)
+	await tap("aim", 2)
+	await secs(0.15)
+	check(g.act.get("name", "") == "H_Crush_Parried", "crush_parryable: the samurai plays %s" % g.act.get("name", ""))
+	check(p.broken_t <= 0.0 and p.hp == p.max_hp, "crush_parryable: the player is unhurt")
+
+
+func archer_keeps_distance_and_shoots() -> void:
+	var gs: Array = await with_enemies([["archer", Vector3(0, 0, 6.0)]])
+	var g = gs[0]
+	var hp0: float = p.hp
+	await secs(7.0)
+	var d: float = flat(g.global_position - p.global_position).length()
+	check(d >= 8.5, "archer_keeps_distance_and_shoots: backed off to %.1f m" % d)
+	check(g.arrows_shot >= 1, "archer_keeps_distance_and_shoots: shot %d arrows" % g.arrows_shot)
+	check(p.hp < hp0, "archer_keeps_distance_and_shoots: an arrow hit a player standing still")
+	check(g.warn() >= 0, "archer_keeps_distance_and_shoots: warn() answers")
+
+
+func arrow_blockable() -> void:
+	var gs: Array = await with_enemies([["archer", Vector3(0, 0, 11.0)]])
+	var g = gs[0]
+	p.ctl.aim = true
+	var hp0: float = p.hp
+	var shot0: int = g.arrows_shot
+	for f in 480:
+		await frames(1)
+		if g.arrows_shot > shot0 and get_nodes_in_group("projectiles").is_empty():
+			break
+	await frames(5)
+	check(g.arrows_shot > shot0, "arrow_blockable: an arrow came")
+	check(p.hp == hp0, "arrow_blockable: a block stops it (hp %.0f of %.0f)" % [p.hp, hp0])
+	var cost: float = load("res://scripts/projectile.gd").ARROW["guard"]
+	check(p.guard < p.max_guard and p.guard >= p.max_guard - cost - 0.01, "arrow_blockable: it costs %.0f guard (guard %.1f)" % [cost, p.guard])
+	p.ctl.aim = false
+
+
+func lock_rare_and_spammable() -> void:
+	# forced locks: spamming wins, doing nothing loses
+	for spam in [true, false]:
+		var gs: Array = await with_enemies([["swordsman", Vector3(0, 0, 2.0)]])
+		var g = gs[0]
+		g.atk_cd = 99.0
+		p.begin_lock(g)
+		await frames(2)
+		check(g.in_lock and p.act.get("name", "") == "Lock_Hold", "lock_rare_and_spammable: both hold (%s)" % p.act.get("name", ""))
+		var gap: float = flat(g.global_position - p.global_position).length()
+		await secs(0.3)
+		gap = flat(g.global_position - p.global_position).length()
+		check(absf(gap - Moves.LOCK_DIST) < 0.1, "lock_rare_and_spammable: they stand %.2f m apart" % gap)
+		var f := 0
+		while not p.lock.is_empty() and f < 360:
+			if spam and f % 7 == 0:
+				p.ctl.fire = true
+			elif spam and f % 7 == 3:
+				p.ctl.fire = false
+			await frames(1)
+			f += 1
+		p.ctl.fire = false
+		await frames(2)
+		if spam:
+			check(g.broken_t > 0.0 and p.broken_t <= 0.0, "lock_rare_and_spammable: 9 presses a second wins (enemy broken %.2f)" % g.broken_t)
+		else:
+			check(p.broken_t > 0.0 and g.broken_t <= 0.0, "lock_rare_and_spammable: no presses loses (player broken %.2f)" % p.broken_t)
+		check(f < 4.2 * 60.0, "lock_rare_and_spammable: over in %.1f s" % (f / 60.0))
+	# rare: right after a lock, blocked heavy cuts don't lock again
+	var gs2: Array = await with_enemies([["samurai", Vector3(0, 0, 2.4)]])
+	var g2 = gs2[0]
+	g2.player = null      # no brain: it holds the block it is given, so every heavy cut is blocked
+	var locks := 0
+	for i in 12:
+		calm(p, Vector3.ZERO)
+		calm(g2, Vector3(0, 0, 2.4))
+		g2.atk_cd = 99.0
+		g2.set_block(true, "H")
+		await frames(2)
+		var c := Duel.cut("C_Heavy", true)
+		p.play_act("C_Heavy", "cut", g2, {"contact": c["reach"], "cut": c})
+		for k in 90:
+			await frames(1)
+			if not p.lock.is_empty():
+				locks += 1
+				break
+			if p.act.get("done", false) or p.act.get("name", "") != "C_Heavy":
+				break
+		if not p.lock.is_empty():
+			p.end_lock(true)
+	check(locks == 0, "lock_rare_and_spammable: no lock within 25 s of the last (%d)" % locks)
+	# and once the gap has passed, a blocked heavy cut sometimes does lock (samurai: 0.3)
+	locks = 0
+	var tries := 0
+	for i in 16:
+		calm(p, Vector3.ZERO)
+		calm(g2, Vector3(0, 0, 2.4))
+		g2.atk_cd = 99.0
+		g2.set_block(true, "H")
+		load("res://scripts/guard.gd").last_lock = -99.0
+		await frames(2)
+		var c := Duel.cut("C_Heavy", true)
+		p.play_act("C_Heavy", "cut", g2, {"contact": c["reach"], "cut": c})
+		for k in 90:
+			await frames(1)
+			if not p.lock.is_empty():
+				locks += 1
+				break
+			if p.act.get("done", false) or p.act.get("name", "") != "C_Heavy":
+				break
+		if g2.blocking or not p.lock.is_empty() or g2.guard < g2.max_guard:
+			tries += 1
+		if not p.lock.is_empty():
+			check(g2.in_lock and p.act.get("name", "") == "Lock_Hold", "lock_rare_and_spammable: a natural lock holds both")
+			p.end_lock(true)
+	check(locks >= 1 and locks <= 10, "lock_rare_and_spammable: %d natural locks in %d blocked heavy cuts" % [locks, tries])
+
+
+func finisher_kills_broken() -> void:
+	var gs: Array = await with_enemies([["swordsman", Vector3(0, 0, 2.2)]])
+	var g = gs[0]
+	g.atk_cd = 99.0
+	p.ctl.fire = false
+	await tap("finish", 1)
+	check(p.act.is_empty() or not p.act.get("kind", "") == "finish", "finisher_kills_broken: no finisher on an enemy that isn't broken")
+	g.break_guard()
+	var falls := [0]
+	g.fell.connect(func(): falls[0] += 1)
+	await tap("finish", 1)
+	var fin: String = p.act.get("name", "")
+	check(fin in Moves.FINISHERS, "finisher_kills_broken: plays a finisher (%s)" % fin)
+	if not fin in Moves.FINISHERS:
+		return
+	await frames(15)
+	var gap: float = flat(g.global_position - p.global_position).length()
+	check(absf(gap - Moves.FINISHERS[fin]["dist"]) < 0.12, "finisher_kills_broken: paired at %.2f m (want %.2f)" % [gap, Moves.FINISHERS[fin]["dist"]])
+	await secs(0.8)
+	check(not g.dead, "finisher_kills_broken: not dead mid-move")
+	await secs(2.5)
+	check(g.dead and falls[0] == 1, "finisher_kills_broken: dead at the end (%s, fell %d)" % [g.dead, falls[0]])
+
+
+func target_freed_mid_cut() -> void:
+	var gs: Array = await with_enemies([["swordsman", Vector3(0, 0, 2.6)], ["swordsman", Vector3(3.0, 0, 0.5)]])
+	var g = gs[0]
+	await tap("fire")
+	await frames(4)
+	g.free()
+	await secs(1.0)
+	check(p.act.is_empty() or p.act.get("kind", "") != "cut" or p.act.get("t", 0.0) < 0.7, "target_freed_mid_cut: the cut ends")
+	await tap("fire")
+	await frames(3)
+	check(p.act.get("kind", "") == "cut", "target_freed_mid_cut: the player cuts again (%s)" % p.act.get("name", ""))
+
+
+func death_during_lock() -> void:
+	var gs: Array = await with_enemies([["swordsman", Vector3(0, 0, 2.0)]])
+	var g = gs[0]
+	g.atk_cd = 99.0
+	p.begin_lock(g)
+	await secs(0.5)
+	g.die(p, "Die_Back")
+	await frames(3)
+	check(p.lock.is_empty(), "death_during_lock: the lock ends when the enemy dies")
+	check(p.act.get("name", "") != "Lock_Hold", "death_during_lock: the player lets go (%s)" % p.act.get("name", ""))
+	check(p.cam_close_t <= 0.0, "death_during_lock: the camera goes back")
+
+
+## The player's cut homes on its target until it lands: a target stepping back is still met.
+func cut_follows_moving_target() -> void:
+	var ab: Array = await pair("ronin", "swordsman", 2.4)
+	var a = ab[0]
+	var b = ab[1]
+	var c := Duel.cut("C_Heavy", true)
+	a.play_act("C_Heavy", "cut", b, {"contact": c["reach"], "cut": c})
+	var d := -1.0
+	for i in 90:
+		if not a.act.get("done", false):
+			b.velocity = Vector3(0, 0, 1.2)
+			b.move_and_slide()
+		await frames(1)
+		if a.act.get("done", false):
+			d = dist(a, b)
+			break
+	check(absf(d - Moves.CONTACT["sword"]) <= 0.15, "cut_follows_moving_target: hit at %.2f m from a target stepping back" % d)

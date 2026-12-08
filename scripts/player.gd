@@ -60,6 +60,9 @@ var fov_kick := 0.0
 var prompt := ""
 var cam_close_t := 0.0          # a finisher: the camera closes in
 var stats := {"kills": 0, "damage": 0.0}
+## A blade lock under way: the enemy, the meter (0 lost, 1 won, starts at 0.5) and its time.
+var lock := {}
+var _fin_flip := false
 var _presses: Array[float] = []
 var _fumbled := false
 var _mash_lock := 0.0
@@ -142,6 +145,11 @@ func _physics_process(delta: float) -> void:
 		return
 	_timers(delta)
 	act_step(delta)
+	if not lock.is_empty():
+		_lock_tick(delta)
+		_animate()
+		_camera(delta)
+		return
 	if ctl.crouch and act.is_empty():
 		crouched = not crouched
 		_set_crouch(crouched)
@@ -340,8 +348,12 @@ func _combat(delta: float) -> void:
 	if ctl.dodge and _dodge_cd <= 0.0 and broken_t <= 0.0 and open_t <= 0.0 and (act.is_empty() or act.kind in ["parry", "recoil"]):
 		_dodge()
 		return
+	var fin := _finish_target()
+	prompt = "F  Finish" if fin else ""
+	if ctl.finish and fin and can_attack() and (act.is_empty() or act.kind in ["parry", "recoil", "cut"]):
+		_finish(fin)
+		return
 	_start_queued()
-	prompt = ""
 
 
 ## Counts presses; too many too fast fumbles the chain and makes enemies parry more.
@@ -456,6 +468,9 @@ func take_cut(c: Dictionary, from: Actor) -> String:
 
 
 func on_cut_result(outcome: String, c: Dictionary, target: Actor) -> void:
+	if outcome == "locked":
+		begin_lock(target)
+		return
 	super.on_cut_result(outcome, c, target)
 	match outcome:
 		"clean":
@@ -473,6 +488,7 @@ func on_cut_result(outcome: String, c: Dictionary, target: Actor) -> void:
 func die(from: Actor, fall: String) -> void:
 	if dead:
 		return
+	_abort_lock()
 	super.die(from, fall)
 	changed.emit()
 	if main and main.has_method("player_died"):
@@ -485,6 +501,116 @@ func _hit_stop(secs: float) -> void:
 		return
 	Engine.time_scale = 0.05
 	get_tree().create_timer(secs, true, false, true).timeout.connect(func(): Engine.time_scale = 1.0)
+
+
+# ---------------------------------------------------------------- lock and finisher
+
+## A blade lock with this enemy: both hold, blades crossed, faces close, and LMB presses push.
+func begin_lock(g: Actor) -> void:
+	if g == null or not is_instance_valid(g) or g.dead:
+		return
+	set_block(false)
+	_queued = ""
+	lock = {"enemy": g, "meter": 0.5, "t": 0.0}
+	_fire_was = ctl.fire
+	play_act("Lock_Hold", "lock", g, {"len": 999.0})
+	cam_close_t = 999.0
+	g.start_lock(self)
+	changed.emit()
+
+
+func _lock_tick(delta: float) -> void:
+	var g = lock.enemy
+	if g == null or not is_instance_valid(g) or g.dead:
+		_abort_lock()
+		return
+	var fire_down: bool = ctl.fire
+	var presses := 1 if fire_down and not _fire_was else 0
+	_fire_was = fire_down
+	var push := Duel.LOCK_PUSH_SAMURAI if g.kind == "samurai" else Duel.LOCK_PUSH
+	lock.meter = Duel.lock_step(lock.meter, presses, push, delta)
+	lock.t += delta
+	if presses > 0:
+		shake = maxf(shake, 0.08)
+	if lock.meter >= 1.0:
+		end_lock(true)
+	elif lock.meter <= 0.0:
+		end_lock(false)
+	elif lock.t >= Duel.LOCK_MAX:
+		end_lock(lock.meter > 0.5)
+
+
+## The lock is over: the winner shoves, the loser is thrown back with the guard broken.
+func end_lock(won: bool) -> void:
+	if lock.is_empty():
+		return
+	var g = lock.enemy
+	lock = {}
+	cam_close_t = 0.0
+	if won:
+		play_act("Lock_Shove", "recoil", g if is_instance_valid(g) else null)
+	else:
+		var md: Dictionary = Moves.all()["Lock_Thrown"]
+		guard = 0.0
+		broken_t = Duel.BROKEN_SECS["player"] + float(md["len"])
+		play_act("Lock_Thrown", "broken", g if is_instance_valid(g) else null)
+	if g != null and is_instance_valid(g):
+		g.end_lock(won)
+	changed.emit()
+
+
+## The enemy died or vanished mid-lock: let go and stand ready.
+func _abort_lock() -> void:
+	if lock.is_empty():
+		return
+	lock = {}
+	cam_close_t = 0.0
+	if act.get("kind", "") == "lock":
+		_end_act()
+	changed.emit()
+
+
+## A broken enemy close enough to finish.
+func _finish_target() -> Actor:
+	var best: Actor = null
+	var bd := FINISH_RANGE
+	for g in enemies():
+		if g.broken_t <= 0.0 or not g.has_method("finished_by") or g.get("finishing"):
+			continue
+		var d := flat_to(g).length()
+		if d < bd:
+			bd = d
+			best = g
+	return best
+
+
+## A paired finishing cut: step in to the move's distance, square on, and end it.
+func _finish(g: Actor) -> void:
+	var fin := "Fin_Thrust" if not _fin_flip else "Fin_Kesa"
+	_fin_flip = not _fin_flip
+	var dist: float = Moves.FINISHERS[fin]["dist"]
+	var dir := flat_to(g).normalized()
+	var dest := g.global_position - dir * dist
+	dest.y = global_position.y
+	rotation.y = atan2(-dir.x, -dir.z)
+	set_block(false)
+	_queued = ""
+	play_act(fin, "finish", g, {"dest": dest})
+	invuln = float(act.len)
+	cam_close_t = float(act.len)
+	Game.slowmo(0.35, 0.4)
+	g.finished_by(self, fin)
+
+
+func _act_hit() -> void:
+	if act.kind == "finish":
+		var g = act.target
+		if g != null and is_instance_valid(g):
+			g._fx("blood", g.zone_world("M"), -flat_to(g).normalized())
+			shake = maxf(shake, 0.3)
+			stats.kills += 1
+		return
+	super._act_hit()
 
 
 # ---------------------------------------------------------------- targets
