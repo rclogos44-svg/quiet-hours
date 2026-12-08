@@ -29,6 +29,13 @@ func _init() -> void:
 			starts_ends_in_stance(M, n)
 		hands_on_weapon(M, n)
 	lock_blades_meet(M)
+	outcome_parry_window()
+	outcome_block_costs_guard()
+	outcome_unblockable()
+	outcome_from_behind()
+	damage_armour_first()
+	lock_rare()
+	lock_needs_spam()
 	print("moves_check: %d passed, %d failed" % [passes, fails.size()])
 	quit(1 if fails.size() > 0 else 0)
 
@@ -279,3 +286,104 @@ func animator_uses_style() -> void:
 				missing.append(a)
 		check(missing.is_empty(), "animator_uses_style: %s tree names missing animations %s" % [kind, missing])
 		model.queue_free()
+
+
+# --- Fight rules (Duel) -------------------------------------------------------
+
+## A defender facing the attacker, guard full, doing nothing.
+func _d(over := {}) -> Dictionary:
+	return Moves.with({"blocking": false, "parry_age": -1.0, "dodging": false, "guard": 100.0, "facing": 1.0}, over)
+
+
+func outcome_parry_window() -> void:
+	var cut: Dictionary = Duel.CUTS["C_Kesa"]
+	check(Duel.outcome(cut, _d({"parry_age": 0.0})) == "parried", "outcome_parry_window: a press as it lands parries")
+	check(Duel.outcome(cut, _d({"parry_age": Duel.PARRY_WINDOW})) == "parried", "outcome_parry_window: a press at the window's edge parries")
+	var late := Duel.outcome(cut, _d({"parry_age": Duel.PARRY_WINDOW + 0.05}))
+	check(late == "clean", "outcome_parry_window: an old press without a block is clean, got " + late)
+	late = Duel.outcome(cut, _d({"parry_age": Duel.PARRY_WINDOW + 0.05, "blocking": true}))
+	check(late == "blocked", "outcome_parry_window: an old press while blocking is a block, got " + late)
+	check(Duel.outcome(cut, _d({"dodging": true})) == "dodged", "outcome_parry_window: a dodge avoids")
+
+
+func outcome_block_costs_guard() -> void:
+	var cut: Dictionary = Duel.CUTS["C_Kesa"]
+	var g: float = cut["guard"]
+	check(Duel.outcome(cut, _d({"blocking": true})) == "blocked", "outcome_block_costs_guard: a full guard blocks")
+	check(Duel.outcome(cut, _d({"blocking": true, "guard": g + 1.0})) == "blocked", "outcome_block_costs_guard: guard above the cost blocks")
+	check(Duel.outcome(cut, _d({"blocking": true, "guard": g})) == "guard_break", "outcome_block_costs_guard: guard equal to the cost breaks")
+	var heavy: Dictionary = Duel.CUTS["C_Heavy"]
+	check(heavy["guard"] > cut["guard"] * 2.0, "outcome_block_costs_guard: a heavy cut costs far more guard")
+	check(Duel.outcome(heavy, _d({"blocking": true, "guard": 50.0})) == "guard_break", "outcome_block_costs_guard: a heavy cut breaks half a guard")
+
+
+func outcome_unblockable() -> void:
+	var crush: Dictionary = Duel.CUTS["H_Crush"]
+	check(crush["unblockable"], "outcome_unblockable: H_Crush is unblockable")
+	check(not Duel.CUTS["C_Heavy"]["unblockable"], "outcome_unblockable: the player's heavy cut is blockable")
+	var o := Duel.outcome(crush, _d({"blocking": true}))
+	check(o == "guard_break", "outcome_unblockable: a block against it breaks, got " + o)
+	check(Duel.outcome(crush, _d({"parry_age": 0.1})) == "parried", "outcome_unblockable: it can be parried")
+	check(Duel.outcome(crush, _d({"dodging": true})) == "dodged", "outcome_unblockable: it can be dodged")
+
+
+func outcome_from_behind() -> void:
+	var cut: Dictionary = Duel.CUTS["C_Kesa"]
+	var back := {"facing": -1.0}
+	check(Duel.outcome(cut, _d(Moves.with(back, {"blocking": true}))) == "clean", "outcome_from_behind: a block facing away is clean")
+	check(Duel.outcome(cut, _d(Moves.with(back, {"parry_age": 0.05}))) == "clean", "outcome_from_behind: a parry facing away is clean")
+	check(Duel.outcome(cut, _d(Moves.with(back, {"dodging": true}))) == "dodged", "outcome_from_behind: a dodge still avoids")
+
+
+func damage_armour_first() -> void:
+	var cut: Dictionary = Duel.CUTS["C_Kesa"]
+	var heavy: Dictionary = Duel.CUTS["C_Heavy"]
+	var d := Duel.damage(cut, 80.0)
+	check(is_equal_approx(d.x, cut["dmg"] * 0.15) and is_equal_approx(d.y, cut["dmg"]), "damage_armour_first: light cut on armour %s" % d)
+	d = Duel.damage(heavy, 80.0)
+	check(is_equal_approx(d.x, heavy["dmg"] * 0.15) and is_equal_approx(d.y, heavy["dmg"] * 2.0), "damage_armour_first: heavy cut on armour %s" % d)
+	d = Duel.damage(cut, 0.0)
+	check(is_equal_approx(d.x, cut["dmg"]) and d.y == 0.0, "damage_armour_first: no armour %s" % d)
+	check(cut["dmg"] == 26.0 and cut["guard"] == 20.0 and heavy["dmg"] == 45.0 and heavy["guard"] == 55.0, "damage_armour_first: player cut values")
+	var e := Duel.cut("C_Kesa", false)
+	check(e["dmg"] == 20.0 and e["guard"] == 18.0 and Duel.CUTS["C_Kesa"]["dmg"] == 26.0, "damage_armour_first: enemy cut values %s" % e)
+	check(Duel.CUTS["H_Crush"]["dmg"] == 34.0 and Duel.CUTS["Sp_Thrust"]["dmg"] == 20.0, "damage_armour_first: crush and spear values")
+	check(Duel.CUTS["Sp_Thrust"]["reach"] == 2.3 and Duel.CUTS["C_Kesa"]["reach"] == 1.5, "damage_armour_first: reach")
+	var M := Moves.all()
+	for n in Duel.CUTS:
+		var c: Dictionary = Duel.CUTS[n]
+		check(c["hit"] == M[c["anim"]]["hit"] and c["len"] == M[c["anim"]]["len"] and c["hit"] < c["next"] and c["next"] < c["len"] and c["zone"] == Moves.CUTS[n]["zone"], "damage_armour_first: %s timing from its move" % n)
+
+
+func lock_rare() -> void:
+	var heavy: Dictionary = Duel.CUTS["C_Heavy"]
+	for k in ["swordsman", "samurai", "spearman", "archer"]:
+		check(Duel.lock_chance(heavy, k, 10.0) == 0.0, "lock_rare: no lock within 25 s (%s)" % k)
+	check(Duel.lock_chance(Duel.CUTS["C_Kesa"], "swordsman", 100.0) == 0.0, "lock_rare: light cuts never lock")
+	check(is_equal_approx(Duel.lock_chance(heavy, "swordsman", 30.0), 0.2), "lock_rare: swordsman 0.2")
+	check(is_equal_approx(Duel.lock_chance(heavy, "samurai", 30.0), 0.3), "lock_rare: samurai 0.3")
+	check(Duel.lock_chance(heavy, "spearman", 30.0) == 0.0 and Duel.lock_chance(heavy, "archer", 30.0) == 0.0, "lock_rare: spear and bow never lock")
+
+
+## Presses at an even rate, 60 frames a second: did the meter reach 1 within LOCK_MAX?
+func _lock_win(rate: float, push: float) -> bool:
+	var meter := 0.5
+	var dt := 1.0 / 60.0
+	var due := 0.0
+	var t := 0.0
+	while t < Duel.LOCK_MAX:
+		t += dt
+		due += rate * dt
+		var n := int(due)
+		due -= n
+		meter = Duel.lock_step(meter, n, push, dt)
+		if meter >= 1.0:
+			return true
+	return false
+
+
+func lock_needs_spam() -> void:
+	check(not _lock_win(5.0, Duel.LOCK_PUSH), "lock_needs_spam: 5 presses a second doesn't win")
+	check(_lock_win(9.0, Duel.LOCK_PUSH), "lock_needs_spam: 9 presses a second wins")
+	check(not _lock_win(6.0, Duel.LOCK_PUSH_SAMURAI), "lock_needs_spam: a samurai pushes harder")
+	check(Duel.lock_step(0.02, 0, Duel.LOCK_PUSH, 0.5) == 0.0 and Duel.lock_step(0.99, 3, Duel.LOCK_PUSH, 0.0) == 1.0, "lock_needs_spam: the meter stays 0..1")
