@@ -43,9 +43,9 @@ func _ready() -> void:
 func _inputs() -> void:
 	var keys := {
 		"fwd": [KEY_W, KEY_UP], "back": [KEY_S, KEY_DOWN], "left": [KEY_A, KEY_LEFT], "right": [KEY_D, KEY_RIGHT],
-		"sprint": [KEY_SHIFT], "crouch": [KEY_C, KEY_CTRL], "interact": [KEY_E], "takedown": [KEY_F],
-		"reload": [KEY_R], "fists": [KEY_1], "pistol": [KEY_2], "swap": [KEY_Q], "pause": [KEY_P, KEY_TAB],
-		"walk": [KEY_ALT], "jump": [KEY_SPACE],
+		"sprint": [KEY_SHIFT], "crouch": [KEY_C, KEY_CTRL], "interact": [KEY_E], "finish": [KEY_F],
+		"knife": [KEY_Q], "heal": [KEY_R], "pause": [KEY_P, KEY_TAB], "walk": [KEY_ALT], "jump": [KEY_SPACE],
+		"spawn1": [KEY_1], "spawn2": [KEY_2], "spawn3": [KEY_3], "spawn4": [KEY_4], "spawn0": [KEY_0],
 	}
 	for a in keys:
 		if not InputMap.has_action(a):
