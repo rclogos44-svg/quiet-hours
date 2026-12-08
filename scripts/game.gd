@@ -34,7 +34,8 @@ func _ready() -> void:
 	_inputs()
 	load_save()
 	for s in ["shot", "shot_sup", "punch", "punch_heavy", "whoosh", "step1", "step2", "step3", "reload",
-			"empty", "alert", "takedown", "rain", "body", "hurt", "pickup", "thunder", "ricochet"]:
+			"empty", "alert", "takedown", "rain", "body", "hurt", "pickup", "thunder", "ricochet",
+			"clash", "parry", "cut", "draw", "sheathe", "knife_throw", "knife_thud", "bow", "arrow", "grind", "armour"]:
 		var p := "res://assets/sfx/%s.wav" % s
 		if ResourceLoader.exists(p):
 			_sounds[s] = load(p)

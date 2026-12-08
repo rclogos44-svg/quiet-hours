@@ -33,6 +33,14 @@ const FINISH_RANGE := 2.5
 const CAM_ARM := 3.1
 const CAM_FIGHT := 3.6
 const CAM_FINISH := 2.2
+## Throwing knives: how many you carry, how far one looks for a target near where the camera
+## looks, and when in the throw it leaves the hand (Throw_Knife's hit).
+const KNIVES := 5
+const KNIFE_RANGE := 18.0
+const KNIFE_CONE := 0.45
+const KNIFE_RELEASE := 0.3
+## Where the left hand lets go, in character space (+X the body's left, +Z forward).
+const KNIFE_HAND := Vector3(0.1, 1.42, 0.5)
 
 var main: Node
 var cam_rig: Node3D
@@ -77,6 +85,11 @@ var _fire_was := false
 var _aim_was := false
 var _move := Vector3.ZERO
 var step_dist := 0.0
+var knives := KNIVES
+var _throw_t := -1.0            # time into a knife throw; -1 when not throwing
+var _throw_target: Actor = null
+var _throw_dir := Vector3.ZERO
+var _knife_in_hand: Node3D
 
 
 func setup(lvl: Level) -> void:
@@ -104,6 +117,10 @@ func setup(lvl: Level) -> void:
 	arm.add_child(cam)
 	arm.add_excluded_object(get_rid())
 	set_drawn(false)
+	_knife_in_hand = Weapons.knife()
+	CharBuilder.attach(model, "hand_l", _knife_in_hand)
+	_knife_in_hand.transform = PoseAnim.grip_xform("l")
+	_knife_in_hand.visible = false
 
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -300,6 +317,7 @@ func _combat(delta: float) -> void:
 	_calm_t = 0.0 if near < SHEATHE_RANGE else _calm_t + delta
 	if drawn and _calm_t > SHEATHE_AFTER and act.is_empty() and not blocking:
 		set_drawn(false)
+		Game.play3d("sheathe", global_position + Vector3(0, 1.0, 0), -8.0, 0.06)
 	if act.get("kind", "") == "cut":
 		_since_cut = 0.0
 	else:
@@ -337,13 +355,18 @@ func _combat(delta: float) -> void:
 	if aim_down and not _aim_was:
 		if not drawn:
 			set_drawn(true)
+			Game.play3d("draw", global_position + Vector3(0, 1.0, 0), -6.0, 0.06)
 		press_parry()
 	_aim_was = aim_down
-	var free: bool = act.is_empty() or act.kind == "parry"
+	var free: bool = (act.is_empty() or act.kind == "parry") and _throw_t < 0.0
 	if aim_down and free and drawn:
 		set_block(true, incoming_zone())
 	elif blocking:
 		set_block(false)
+
+	if ctl.knife:
+		_start_throw()
+	_throw_tick(delta)
 
 	if ctl.dodge and _dodge_cd <= 0.0 and broken_t <= 0.0 and open_t <= 0.0 and (act.is_empty() or act.kind in ["parry", "recoil"]):
 		_dodge()
@@ -367,7 +390,7 @@ func _press() -> void:
 
 
 func can_attack() -> bool:
-	return not dead and broken_t <= 0.0 and open_t <= 0.0 and _mash_lock <= 0.0
+	return not dead and broken_t <= 0.0 and open_t <= 0.0 and _mash_lock <= 0.0 and _throw_t < 0.0
 
 
 ## Ask for a cut: "" for the next light cut of the chain, or a named one.
@@ -401,6 +424,7 @@ func _start_cut(which: String) -> void:
 	if not drawn:
 		name = "C_Draw"
 		set_drawn(true)
+		Game.play3d("draw", global_position + Vector3(0, 1.0, 0), -4.0, 0.06)
 		_chain_i = 0
 	elif which == "light":
 		if _since_cut > CHAIN_GAP and act.is_empty():
@@ -489,6 +513,7 @@ func die(from: Actor, fall: String) -> void:
 	if dead:
 		return
 	_abort_lock()
+	_cancel_throw()
 	super.die(from, fall)
 	changed.emit()
 	if main and main.has_method("player_died"):
@@ -511,11 +536,13 @@ func begin_lock(g: Actor) -> void:
 		return
 	set_block(false)
 	_queued = ""
+	_cancel_throw()
 	lock = {"enemy": g, "meter": 0.5, "t": 0.0}
 	_fire_was = ctl.fire
 	play_act("Lock_Hold", "lock", g, {"len": 999.0})
 	cam_close_t = 999.0
 	g.start_lock(self)
+	Game.play3d("grind", (global_position + g.global_position) * 0.5 + Vector3(0, 1.4, 0), -2.0, 0.05)
 	changed.emit()
 
 
@@ -547,6 +574,7 @@ func end_lock(won: bool) -> void:
 	var g = lock.enemy
 	lock = {}
 	cam_close_t = 0.0
+	Game.play3d("clash", global_position + Vector3(0, 1.4, 0) + forward() * 0.5, 0.0, 0.05)
 	if won:
 		play_act("Lock_Shove", "recoil", g if is_instance_valid(g) else null)
 	else:
@@ -611,6 +639,103 @@ func _act_hit() -> void:
 			stats.kills += 1
 		return
 	super._act_hit()
+
+
+# ---------------------------------------------------------------- knives
+
+## Q: a knife from the belt at the enemy you face or look at, or where the camera looks.
+## Not in the middle of another move, a lock, or while broken.
+func _start_throw() -> void:
+	if knives <= 0 or _throw_t >= 0.0 or dead or not lock.is_empty() or broken_t > 0.0 or not act.is_empty():
+		return
+	knives -= 1
+	_throw_t = 0.0
+	_throw_target = _knife_target()
+	_throw_dir = flat_to(_throw_target) if _throw_target else -Basis(Vector3.UP, cam_yaw).z
+	set_block(false)
+	anim.upper_once("Throw_Knife")
+	_knife_in_hand.visible = true
+	changed.emit()
+
+
+## The throw under way: turn to it, let go at KNIFE_RELEASE. A move that takes over the body
+## (hurt, a dodge, a cut) stops it and the knife goes back in the belt.
+func _throw_tick(delta: float) -> void:
+	if _throw_t < 0.0:
+		return
+	if not act.is_empty():
+		_cancel_throw()
+		return
+	var t0 := _throw_t
+	_throw_t += delta
+	if _throw_target and is_instance_valid(_throw_target) and not _throw_target.dead:
+		_throw_dir = flat_to(_throw_target)
+	face_dir(_throw_dir, delta, 16.0)
+	if t0 < KNIFE_RELEASE and _throw_t >= KNIFE_RELEASE:
+		_release_knife()
+	if _throw_t >= float(Moves.all()["Throw_Knife"]["len"]):
+		_throw_t = -1.0
+
+
+func _release_knife() -> void:
+	_knife_in_hand.visible = false
+	var from := global_transform * Vector3(-KNIFE_HAND.x, KNIFE_HAND.y, -KNIFE_HAND.z)
+	Projectile.throw(get_parent(), "knife", from, _knife_aim(from), self)
+	Game.play3d("knife_throw", from, -6.0, 0.1)
+
+
+func _cancel_throw() -> void:
+	if _throw_t < 0.0:
+		return
+	if _throw_t < KNIFE_RELEASE:
+		knives += 1
+	_throw_t = -1.0
+	_knife_in_hand.visible = false
+	changed.emit()
+
+
+## The way to throw from here: at the target's chest (leading it a little), or at what the
+## camera looks at; raised so the knife's fall brings it onto the point.
+func _knife_aim(from: Vector3) -> Vector3:
+	var point: Vector3
+	var tg := _throw_target
+	if tg and is_instance_valid(tg) and not tg.dead:
+		point = tg.global_position + Vector3(0, 1.2, 0)
+		var lead := from.distance_to(point) / Projectile.KNIFE_SPEED
+		point += Vector3(tg.velocity.x, 0, tg.velocity.z) * lead
+	else:
+		var o := cam.global_position
+		var f := -cam.global_transform.basis.z
+		var q := PhysicsRayQueryParameters3D.create(o, o + f * 40.0, 1)
+		q.exclude = [get_rid()]
+		var hit := get_world_3d().direct_space_state.intersect_ray(q)
+		point = hit.position if not hit.is_empty() else o + f * 40.0
+	var t := from.distance_to(point) / Projectile.KNIFE_SPEED
+	point.y += 0.5 * Projectile.KNIFE_GRAVITY * t * t
+	return point - from
+
+
+## The enemy a knife goes to: the one you're squared up to, or the live enemy nearest the
+## middle of the view, within KNIFE_RANGE and in clear sight.
+func _knife_target() -> Actor:
+	if lock_target and is_instance_valid(lock_target) and not lock_target.dead:
+		return lock_target
+	var cf := -Basis(Vector3.UP, cam_yaw).z
+	var best: Actor = null
+	var bs := 1e9
+	for g in enemies():
+		var to := flat_to(g)
+		var d := to.length()
+		if d > KNIFE_RANGE or d < 0.01:
+			continue
+		var ang := cf.angle_to(to / d)
+		if ang > KNIFE_CONE or not _clear_line(g):
+			continue
+		var score := ang * 10.0 + d * 0.15
+		if score < bs:
+			bs = score
+			best = g
+	return best
 
 
 # ---------------------------------------------------------------- targets

@@ -75,6 +75,9 @@ static func cut(name: String, by_player: bool) -> Dictionary:
 static func outcome(c: Dictionary, d: Dictionary) -> String:
 	if d.get("dodging", false):
 		return "dodged"
+	# a thrown knife is too quick and small to block or parry: only a dodge avoids it
+	if c.get("sure", false):
+		return "clean"
 	var front: bool = d.get("facing", 1.0) > FRONT
 	var age: float = d.get("parry_age", -1.0)
 	if front and age >= 0.0 and age <= PARRY_WINDOW:

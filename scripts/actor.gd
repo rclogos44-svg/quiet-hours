@@ -443,19 +443,19 @@ func take_cut(c: Dictionary, from: Actor) -> String:
 				play_act("SpBlk_M", "parry", from, {"len": 0.4})
 			else:
 				play_act(Moves.PARRIES.get(zone, "Par_M"), "parry", from)
-			_fx("clash", at, dir)
+			_fx("parry", at, dir)
 		"blocked":
 			guard -= float(c["guard"])
 			_fx("clash", at, dir)
 		"guard_break":
-			_fx("clash", at, dir)
+			_fx("break", at, dir)
 			break_guard()
 		"clean":
 			var d := Duel.damage(c, armour)
 			if armour > 0.0:
 				armour = maxf(armour - d.y, 0.0)
 				_shed_armour()
-				_fx("clash", at, dir)
+				_fx("armour", at, dir)
 			hp -= d.x
 			_fx("blood", at, dir)
 			if hp <= 0.0:
@@ -506,6 +506,11 @@ func die(from: Actor, fall: String) -> void:
 	anim.down(fall)
 	set_collision_down()
 	_drop(weapon)
+	# the body meets the ground a moment after the fall starts
+	var tr := get_tree()
+	if tr:
+		var at := global_position
+		tr.create_timer(0.55).timeout.connect(func(): Game.play3d("body", at, -4.0, 0.1))
 	fell.emit()
 
 
@@ -550,12 +555,25 @@ func zone_world(zone: String) -> Vector3:
 	return global_transform * Vector3(-p.x, p.y, -p.z)
 
 
-## Sparks where blades meet, blood on a clean cut. Placeholders until the effects pass.
+## What a blow sounds and looks like where it lands: sparks and a ring where blades meet
+## (bigger for a parry or a broken guard), a dull clack on armour, a little blood on a cut.
 func _fx(what: String, at: Vector3, dir: Vector3) -> void:
 	if not is_inside_tree():
 		return
+	var w := get_parent() as Node3D
 	match what:
 		"clash":
-			Fx.impact(get_parent(), at, dir, false)
+			Fx.sparks(w, at, dir, false)
+			Game.play3d("clash", at, -3.0, 0.08)
+		"parry":
+			Fx.sparks(w, at, dir, true)
+			Game.play3d("parry", at, 0.0, 0.06)
+		"break":
+			Fx.sparks(w, at, dir, true)
+			Game.play3d("clash", at, 2.0, 0.05)
+		"armour":
+			Fx.sparks(w, at, dir, false)
+			Game.play3d("armour", at, -2.0, 0.1)
 		"blood":
-			Fx.burst(get_parent(), at, dir, true)
+			Fx.blood(w, at, dir)
+			Game.play3d("cut", at, -3.0, 0.1)

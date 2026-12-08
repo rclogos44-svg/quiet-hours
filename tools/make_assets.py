@@ -1,4 +1,5 @@
 """Generate the chain-link texture and every sound effect (no outside audio assets).
+The sword sounds are short strikes, rings and scrapes; nothing hums.
 Run: python3 tools/make_assets.py
 """
 import os
@@ -185,8 +186,100 @@ def sounds():
         w.writeframes((x * 32767).astype(np.int16).tobytes())
 
 
+def sword_sounds():
+    r = np.random.default_rng(11)
+
+    def nz(sec):
+        return r.standard_normal(int(SR * sec))
+
+    def ring(sec, parts):
+        # steel rings as a few unrelated partials, each dying at its own rate, each doubled a
+        # hair off pitch so it shimmers
+        tt = t(sec)
+        x = np.zeros(len(tt))
+        for f, d, a in parts:
+            for k in (1.0, 1.013):
+                x += a * np.sin(2 * np.pi * f * k * tt + r.uniform(0, 6.28)) * np.exp(-tt / d)
+        return x
+
+    def sweep(sec, lo0, lo1, width):
+        # noise through a band that slides from lo0 to lo1
+        w = nz(sec)
+        step = 441
+        out = np.concatenate([bp(w[i:i + step], lo0 + (lo1 - lo0) * i / len(w), lo0 + (lo1 - lo0) * i / len(w) + width)
+                              for i in range(0, len(w), step)])
+        return out[: len(w)]
+
+    def at(x, sec, total):
+        out = np.zeros(int(SR * total))
+        i = int(sec * SR)
+        out[i:i + len(x)] += x[: len(out) - i]
+        return out
+
+    hit = hp(nz(0.015), 2500) * env(0.015, 0.0002, 0.003)
+    # blades meet: a hard tick, a ring and a little weight under it
+    clash = (pad(hit, 0.6) * 1.2 + ring(0.6, [(1180, 0.16, 0.5), (2470, 0.11, 0.7), (3320, 0.08, 0.5),
+                                              (4610, 0.05, 0.35), (5900, 0.035, 0.2)])
+             + np.sin(2 * np.pi * 140 * t(0.6)) * env(0.6, 0.001, 0.03) * 0.5)
+    save("clash", clash, 0.85)
+    # a parry: brighter, a short scrape along the edge, and a longer ring
+    scrape = bp(nz(0.09), 2000, 7000) * env(0.09, 0.002, 0.03)
+    parry = (pad(hit, 0.8) * 1.3 + pad(scrape, 0.8) * 0.8
+             + ring(0.8, [(1650, 0.32, 0.6), (2890, 0.18, 0.6), (4210, 0.11, 0.4), (6100, 0.06, 0.25)]))
+    save("parry", parry, 0.9)
+    # a cut landing: a quick tearing swish and a soft thump, kept small
+    cut = bp(nz(0.25), 600, 3000) * env(0.25, 0.003, 0.03) + np.sin(2 * np.pi * 90 * t(0.25)) * env(0.25, 0.002, 0.05) * 0.6
+    save("cut", cut, 0.6)
+    # the draw: steel sliding out of the scabbard, rising, a faint ring as it clears
+    slide = hp(sweep(0.32, 2500, 4500, 3000), 2000) * np.linspace(0.2, 1.0, int(0.32 * SR)) ** 1.5
+    slide[-int(0.03 * SR):] *= np.linspace(1, 0, int(0.03 * SR))
+    draw = pad(slide, 0.7) + at(ring(0.4, [(2830, 0.12, 0.25), (4180, 0.08, 0.18)]), 0.31, 0.7)
+    save("draw", draw, 0.55)
+    # the sheathe: a falling slide, then the guard knocks home on the mouth
+    sl2 = hp(sweep(0.3, 4500, 2500, 2500), 1800) * np.linspace(1.0, 0.4, int(0.3 * SR))
+    sl2[-int(0.03 * SR):] *= np.linspace(1, 0, int(0.03 * SR))
+    tok = bp(nz(0.08), 300, 1200) * env(0.08, 0.001, 0.015) + np.sin(2 * np.pi * 220 * t(0.08)) * env(0.08, 0.001, 0.02)
+    save("sheathe", pad(sl2, 0.6) * 0.6 + at(tok, 0.32, 0.6), 0.55)
+    # a knife leaves the hand: a short rising whoosh
+    kt = sweep(0.16, 700, 2600, 1500) * np.sin(np.pi * t(0.16) / 0.16) ** 2
+    save("knife_throw", kt, 0.45)
+    # a knife into the ground or wood: a solid thunk and a tick
+    tt = t(0.3)
+    thunk = (np.sin(2 * np.pi * 160 * tt * (1 - 0.8 * tt)) * env(0.3, 0.0008, 0.045)
+             + bp(nz(0.3), 400, 2500) * env(0.3, 0.0005, 0.012) * 0.7 + pad(hit, 0.3) * 0.5)
+    save("knife_thud", thunk, 0.9)
+    # the bow: a plucked string, low, and the knock of the wood
+    n = int(SR * 0.5)
+    per = int(SR / 98)
+    buf = r.uniform(-1, 1, per)
+    tw = np.zeros(n)
+    for i in range(n):
+        j = i % per
+        tw[i] = buf[j]
+        buf[j] = 0.994 * 0.5 * (buf[j] + buf[(j + 1) % per])
+    knock = lp(nz(0.5), 500) * env(0.5, 0.001, 0.02)
+    save("bow", tw * env(0.5, 0.001, 0.14) + knock * 0.8, 0.8)
+    # an arrow passing: a thin whoosh that falls as it goes by
+    ar = sweep(0.35, 2600, 900, 900) * np.sin(np.pi * t(0.35) / 0.35) ** 3
+    save("arrow", ar, 0.45)
+    # a blade lock: edges grinding, rough and uneven, with small catches that ring
+    g = bp(nz(1.2), 1500, 5000)
+    rough = np.abs(lp(nz(1.2), 35)) * 4.0 + 0.2
+    grind = g * rough * np.minimum(1, t(1.2) / 0.05) * np.exp(-t(1.2) / 0.9)
+    for c in r.uniform(0.05, 1.0, 5):
+        grind += at(ring(0.2, [(r.uniform(2500, 4500), 0.04, 0.4)]), c, 1.2)
+    save("grind", grind, 0.6)
+    # armour taking a blow: a dull clack of lacquered plates and cord
+    tt = t(0.35)
+    armour = (bp(nz(0.35), 800, 3000) * env(0.35, 0.0005, 0.012)
+              + ring(0.35, [(520, 0.05, 0.5), (780, 0.04, 0.4), (1170, 0.03, 0.3)])
+              + np.sin(2 * np.pi * 180 * tt) * env(0.35, 0.001, 0.03) * 0.6)
+    save("armour", armour, 0.8)
+
+
 if __name__ == "__main__":
     chainlink()
     cardboard()
     sounds()
+    sword_sounds()
     print("ok")

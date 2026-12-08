@@ -27,6 +27,7 @@ const CHAIN_CHANCE := 0.35       # a swordsman's cut is followed by a second
 const CRUSH_CHANCE := 0.3        # a samurai's attack is the unblockable crush
 const BOW_DRAW_SECS := 0.8
 const BOW_MIN := 5.0             # an archer shoots from this far or more
+const STRING_CATCH := 0.1         # the drawing hand takes the string this close to it
 const LIGHT := ["C_Kesa", "C_Kiriage", "C_Shomen", "C_Tsuki"]
 
 static var max_attackers := 2
@@ -40,6 +41,8 @@ var atk_cd := 1.0
 var arrows_shot := 0
 var in_lock := false
 var finishing := false
+var _hand_r := -1
+var _on_string := false
 var _fin_left := 0.0
 var _fin_name := ""
 var _circle_t := 0.0
@@ -252,7 +255,32 @@ func _loose() -> void:
 	var aim := player.global_position + Vector3(0, 1.25, 0)
 	Projectile.throw(get_parent(), "arrow", from, aim - from, self)
 	arrows_shot += 1
-	Game.play3d("whoosh", from, -8.0, 0.1)
+	Game.play3d("bow", from, -4.0, 0.06)
+	Game.play3d("arrow", from.lerp(aim, 0.5), -6.0, 0.1)
+
+
+## While the archer draws, the string comes back with the right hand: the hand takes it where
+## it touches it and lets go at the loose.
+func _process(_delta: float) -> void:
+	if style != "Bow" or weapon == null or not is_instance_valid(weapon) or not model.is_ancestor_of(weapon):
+		return
+	var k: String = act.get("kind", "")
+	var pulling: bool = not dead and (k == "draw" or (k == "shoot" and not act.get("done", true)))
+	if not pulling:
+		if _on_string:
+			_on_string = false
+			Weapons.set_string(weapon, Vector3.INF)
+		return
+	if _hand_r < 0:
+		_hand_r = skel.find_bone("hand_r")
+	var hand: Transform3D = skel.global_transform * skel.get_bone_global_pose(_hand_r) * PoseAnim.grip_xform("r")
+	var local := weapon.global_transform.affine_inverse() * hand.origin
+	if not _on_string:
+		var top: Vector3 = (weapon.get_node("TopTip") as Node3D).position
+		var bot: Vector3 = (weapon.get_node("BottomTip") as Node3D).position
+		_on_string = Geometry3D.get_closest_point_to_segment(local, top, bot).distance_to(local) < STRING_CATCH
+	if _on_string:
+		Weapons.set_string(weapon, local)
 
 
 ## The warning over the head: 1 a blow is coming (the bolt), 2 an unblockable one (the double

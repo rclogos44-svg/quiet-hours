@@ -131,6 +131,14 @@ func _run() -> void:
 	await cut_follows_moving_target()
 	await death_during_lock()
 
+	await knife_hits_and_interrupts()
+	await knife_kills_archer()
+	await knife_count_floor()
+	await knife_pickup()
+	await pickup_after_clear()
+	await blood_marks_capped()
+	await bow_string_follows_hand()
+
 	print("sword: %d passed, %d failed" % [passes, fails.size()])
 	quit(1 if fails.size() > 0 else 0)
 
@@ -357,6 +365,8 @@ func reset_ctl() -> void:
 ## The player at the origin facing +Z (camera too), sword drawn, and brainless enemies in the
 ## "guards" group at these positions, facing the player. Enemies can't die unless asked.
 func with_player(enemies: Array) -> Array:
+	load("res://scripts/projectile.gd").clear_all(world)
+	load("res://scripts/fx.gd").clear_marks()
 	for c in world.get_children():
 		if c is CharacterBody3D or c.name.begins_with("Dropped"):
 			c.free()
@@ -954,3 +964,117 @@ func cut_follows_moving_target() -> void:
 			d = dist(a, b)
 			break
 	check(absf(d - Moves.CONTACT["sword"]) <= 0.15, "cut_follows_moving_target: hit at %.2f m from a target stepping back" % d)
+
+
+# --- Knives, blood -----------------------------------------------------------------
+
+## Throw a knife (Q) and wait until it has flown and come to rest or gone.
+func throw_knife() -> void:
+	await tap("knife", 1)
+	await secs(0.9)
+
+
+func knife_hits_and_interrupts() -> void:
+	var gs: Array = await with_enemies([["swordsman", Vector3(0, 0, 6.0)]])
+	var g = gs[0]
+	g.max_hp = 200.0
+	g.hp = 200.0
+	g.attack("C_Shomen")
+	var n0: int = p.knives
+	await tap("knife", 1)
+	check(p.knives == n0 - 1, "knife_hits_and_interrupts: one knife thrown (%d -> %d)" % [n0, p.knives])
+	await secs(0.6)
+	check(is_equal_approx(g.hp, 200.0 - 35.0), "knife_hits_and_interrupts: 35 damage (hp %.0f)" % g.hp)
+	check(g.act.get("kind", "") != "cut", "knife_hits_and_interrupts: the attack is stopped (%s)" % g.act.get("name", ""))
+
+
+func knife_kills_archer() -> void:
+	var gs: Array = await with_enemies([["archer", Vector3(0, 0, 9.0)]])
+	var g = gs[0]
+	g.atk_cd = 99.0
+	await throw_knife()
+	check(g.dead, "knife_kills_archer: one knife kills an archer (hp %.0f)" % g.hp)
+
+
+func knife_count_floor() -> void:
+	await with_enemies([])
+	check(p.knives == 5, "knife_count_floor: start with 5 (%d)" % p.knives)
+	for i in 7:
+		await tap("knife", 1)
+		await secs(0.75)
+	check(p.knives == 0, "knife_count_floor: never below 0 (%d)" % p.knives)
+	check(get_nodes_in_group("knives").size() == 5, "knife_count_floor: only 5 knives flew (%d)" % get_nodes_in_group("knives").size())
+
+
+func knife_pickup() -> void:
+	await with_enemies([])
+	await throw_knife()
+	check(p.knives == 4, "knife_pickup: thrown (%d)" % p.knives)
+	var ks := get_nodes_in_group("knives")
+	check(ks.size() == 1 and ks[0].stuck, "knife_pickup: it lies where it fell")
+	if ks.is_empty():
+		return
+	var at: Vector3 = ks[0].global_position
+	p.global_position = Vector3(at.x, 0, at.z) + Vector3(1.6, 0, 0)
+	await frames(3)
+	check(p.knives == 4, "knife_pickup: not picked up from 1.6 m")
+	p.global_position = Vector3(at.x, 0, at.z) + Vector3(0.9, 0, 0)
+	await frames(3)
+	check(p.knives == 5 and get_nodes_in_group("knives").is_empty(), "knife_pickup: picked up within 1.2 m (%d)" % p.knives)
+
+
+func pickup_after_clear() -> void:
+	await with_enemies([])
+	await throw_knife()
+	await throw_knife()
+	check(p.knives == 3, "pickup_after_clear: two thrown (%d)" % p.knives)
+	load("res://scripts/projectile.gd").clear_all(world)
+	await frames(2)
+	check(get_nodes_in_group("knives").is_empty() and p.knives == 5, "pickup_after_clear: clearing gives the lying knives back (%d)" % p.knives)
+	await throw_knife()
+	var ks := get_nodes_in_group("knives")
+	if ks.size() == 1:
+		var at: Vector3 = ks[0].global_position
+		p.global_position = Vector3(at.x, 0, at.z)
+		await frames(3)
+	check(p.knives == 5, "pickup_after_clear: a knife thrown after a clear can be picked up (%d)" % p.knives)
+
+
+func blood_marks_capped() -> void:
+	await with_enemies([])
+	var Fx = load("res://scripts/fx.gd")
+	Fx.clear_marks()
+	for i in 60:
+		Fx.blood(world, Vector3(randf_range(-3, 3), 1.3, randf_range(-3, 3)), Vector3(1, 0, 0))
+	await frames(2)
+	check(Fx.mark_count() <= Fx.MAX_MARKS and Fx.mark_count() >= Fx.MAX_MARKS - 2, "blood_marks_capped: %d marks (cap %d)" % [Fx.mark_count(), Fx.MAX_MARKS])
+	await secs(1.2)
+	var on_plate := 0
+	for n in world.get_children():
+		if n.is_in_group("blood_marks"):
+			on_plate += 1
+	check(on_plate <= Fx.MAX_MARKS, "blood_marks_capped: old marks fade and go; at most %d after the fade (%d)" % [Fx.MAX_MARKS, on_plate])
+	Fx.clear_marks()
+	await frames(2)
+	check(Fx.mark_count() == 0, "blood_marks_capped: clear removes them")
+
+
+func bow_string_follows_hand() -> void:
+	var gs: Array = await with_enemies([["archer", Vector3(0, 0, 10.0)]])
+	var g = gs[0]
+	var s: Node3D = g.weapon.get_node("StringTop")
+	var rest: Transform3D = s.transform
+	var moved := 0.0
+	var drew := false
+	for i in 600:
+		await frames(1)
+		var k: String = g.act.get("kind", "")
+		if k == "draw":
+			drew = true
+			moved = maxf(moved, s.transform.origin.distance_to(rest.origin))
+		elif drew and k != "shoot":
+			break
+	check(drew, "bow_string_follows_hand: the archer draws")
+	check(moved > 0.05, "bow_string_follows_hand: the string comes back with the hand (%.3f m)" % moved)
+	await frames(2)
+	check(s.transform.is_equal_approx(rest), "bow_string_follows_hand: it rests again after the loose")

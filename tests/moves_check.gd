@@ -36,6 +36,7 @@ func _init() -> void:
 	damage_armour_first()
 	lock_rare()
 	lock_needs_spam()
+	outcome_sure_only_dodged()
 	print("moves_check: %d passed, %d failed" % [passes, fails.size()])
 	quit(1 if fails.size() > 0 else 0)
 
@@ -387,3 +388,13 @@ func lock_needs_spam() -> void:
 	check(_lock_win(9.0, Duel.LOCK_PUSH), "lock_needs_spam: 9 presses a second wins")
 	check(not _lock_win(6.0, Duel.LOCK_PUSH_SAMURAI), "lock_needs_spam: a samurai pushes harder")
 	check(Duel.lock_step(0.02, 0, Duel.LOCK_PUSH, 0.5) == 0.0 and Duel.lock_step(0.99, 3, Duel.LOCK_PUSH, 0.0) == 1.0, "lock_needs_spam: the meter stays 0..1")
+
+
+## A thrown knife is "sure": too quick and small to block or parry, so only a dodge avoids it.
+func outcome_sure_only_dodged() -> void:
+	var k := {"anim": "", "zone": "M", "dmg": 35.0, "guard": 0.0, "heavy": false, "unblockable": false, "sure": true}
+	var o := Duel.outcome(k, _d({"blocking": true}))
+	check(o == "clean", "outcome_sure_only_dodged: a block does not stop it, got " + o)
+	o = Duel.outcome(k, _d({"parry_age": 0.05, "blocking": true}))
+	check(o == "clean", "outcome_sure_only_dodged: a parry does not stop it, got " + o)
+	check(Duel.outcome(k, _d({"dodging": true})) == "dodged", "outcome_sure_only_dodged: a dodge avoids it")
