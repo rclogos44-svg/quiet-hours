@@ -17,6 +17,8 @@ class_name PoseAnim
 ##                            by IK; these hold their neighbour's value when a key leaves them out
 ##   "two": float             the second hand holds the handle this far along the blade
 ##                            direction (negative: below the main hand); 0 = one hand
+##   "grab": 0..1             how much that second hand is on the handle: below 1 it moves
+##                            toward its own "ik" target and hand rotation (letting go)
 ##   "ease": "smooth" | "linear" | "in" | "out"   how this key is reached from the one before
 ## Missing values ease back to rest; an IK target missing from a key holds its neighbour's value.
 
@@ -30,7 +32,7 @@ const CHAINS := {
 	"hand_l": ["upperarm_l", "lowerarm_l", "hand_l"], "hand_r": ["upperarm_r", "lowerarm_r", "hand_r"],
 }
 const FINGERS := ["index", "middle", "ring", "pinky"]
-const HOLD := ["w", "wd", "we", "two"]
+const HOLD := ["w", "wd", "we", "two", "grab"]
 ## How far the handle sits from the hand's knuckles, toward the palm and along the fingers.
 const GRIP_PALM := 0.032
 const GRIP_ALONG := 0.012
@@ -99,8 +101,16 @@ static func _default(ch: String) -> Variant:
 	return Vector3.ZERO
 
 
-## The pose at time t, every channel interpolated.
+## The pose at time t, every channel interpolated. A move held in the left hand ("main": "l")
+## says so in the pose, for the weapon channels.
 static func pose_at(move: Dictionary, t: float) -> Dictionary:
+	var p := _pose_at(move, t)
+	if move.has("main"):
+		p["_main"] = move.main
+	return p
+
+
+static func _pose_at(move: Dictionary, t: float) -> Dictionary:
 	var keys: Array = move.keys
 	if t <= keys[0][0]:
 		return _merge(keys[0][1], keys[0][1], 0.0)
@@ -118,7 +128,7 @@ static func pose_at(move: Dictionary, t: float) -> Dictionary:
 static func _merge(a: Dictionary, b: Dictionary, u: float) -> Dictionary:
 	var out := {}
 	for ch in a.keys() + b.keys():
-		if out.has(ch) or ch == "ease":
+		if out.has(ch) or ch == "ease" or ch.begins_with("_"):
 			continue
 		if ch in HOLD:
 			var ha: Variant = a.get(ch, b.get(ch))
@@ -193,11 +203,17 @@ static func _weapon_to_ik(pose: Dictionary) -> Dictionary:
 	var two: float = p.get("two", 0.0)
 	if absf(two) > 0.001:
 		hands.append([other, Transform3D(S.basis, S.origin + S.basis.y * two)])
+	var grab: float = clampf(p.get("grab", 1.0), 0.0, 1.0)
 	for hs in hands:
 		var side: String = hs[0]
 		var H: Transform3D = (hs[1] as Transform3D) * grip_xform(side).affine_inverse()
-		ik["hand_" + side] = H.origin
-		p["hand_" + side] = (H.basis * _g[_idx["hand_" + side]].basis.inverse()).get_rotation_quaternion()
+		var at := H.origin
+		var rot := (H.basis * _g[_idx["hand_" + side]].basis.inverse()).get_rotation_quaternion()
+		if side == other and grab < 0.999 and ik.has("hand_" + side):
+			at = (ik["hand_" + side] as Vector3).lerp(at, grab)
+			rot = _quat(p.get("hand_" + side, Vector3.ZERO)).slerp(rot, grab)
+		ik["hand_" + side] = at
+		p["hand_" + side] = rot
 	p["ik"] = ik
 	return p
 
@@ -357,10 +373,7 @@ static func bake(move: Dictionary) -> Animation:
 	var steps := int(ceil(len * FPS))
 	for s in steps + 1:
 		var t := minf(s / FPS, len)
-		var pz := pose_at(move, t)
-		if move.has("main"):
-			pz["_main"] = move.main
-		var r := solve(pz)
+		var r := solve(pose_at(move, t))
 		for i in tracks:
 			anim.rotation_track_insert_key(tracks[i], t, r.rots[i])
 		anim.position_track_insert_key(tp, t, r.pelvis_pos)

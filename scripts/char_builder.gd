@@ -194,13 +194,13 @@ static func add_gear(root: Node3D, body: String, kind: String) -> void:
 # ---------------------------------------------------------------- samurai fighters
 ## Who wears what. hakama: "long" to the ankle, "short" to the knee over shin wraps.
 const FIGHTERS := {
-	"ronin": {"outfit": "ronin", "hair": ["Hair_Long", "Hair_Beard"], "hair_color": Color(0.07, 0.055, 0.05),
+	"ronin": {"outfit": "ronin", "hair": ["Hair_SimpleParted", "Hair_Beard"], "hair_color": Color(0.07, 0.055, 0.05),
 		"hakama": "long", "cloth": Color(0.12, 0.12, 0.135)},
 	"swordsman": {"outfit": "swordsman", "hair": ["Hair_Buzzed"], "hair_color": Color(0.06, 0.05, 0.045),
 		"hakama": "short", "cloth": Color(0.17, 0.13, 0.1), "plate": Color(0.09, 0.075, 0.07), "lace": Color(0.36, 0.1, 0.08)},
 	"spearman": {"outfit": "spearman", "hair": ["Hair_Buzzed"], "hair_color": Color(0.06, 0.05, 0.045),
 		"hakama": "short", "cloth": Color(0.17, 0.15, 0.11), "plate": Color(0.11, 0.085, 0.06), "lace": Color(0.5, 0.36, 0.1)},
-	"archer": {"outfit": "archer", "hair": ["Hair_SimpleParted"], "hair_color": Color(0.06, 0.05, 0.045),
+	"archer": {"outfit": "archer", "hair": ["Hair_Buzzed"], "hair_color": Color(0.06, 0.05, 0.045),
 		"hakama": "long", "cloth": Color(0.15, 0.17, 0.145)},
 	"samurai": {"outfit": "samurai", "hair": [], "hair_color": Color(0.05, 0.04, 0.04),
 		"hakama": "short", "cloth": Color(0.075, 0.06, 0.06), "plate": Color(0.03, 0.028, 0.028), "lace": Color(0.3, 0.05, 0.045)},

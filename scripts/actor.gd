@@ -37,7 +37,7 @@ func setup_fighter(k: String) -> void:
 	model.rotation.y = PI  # models face +Z; Godot forward is -Z
 	add_child(model)
 	skel = model.get_node("Armature/Skeleton3D")
-	anim = Animator.create(model)
+	anim = Animator.create(model, style)
 	twist = AimTwist.new()
 	skel.add_child(twist)
 	_head_bone = skel.find_bone("Head")
@@ -65,25 +65,20 @@ func setup_fighter(k: String) -> void:
 	add_child(col)
 
 
-## The scabbard is thrust through the obi on the left hip, edge up: the hilt points forward
-## and a little in, the tip back and down.
-const SAYA_MOUTH := Vector3(0.15, 1.0, 0.12)
-const SAYA_OUT := Vector3(-0.22, 0.42, 1.0)
-
 func _hang_saya() -> void:
 	var skel_: Skeleton3D = skel
-	var out := SAYA_OUT.normalized()
+	var out := Weapons.SAYA_OUT.normalized()
 	var up := (Vector3.UP - out * out.dot(Vector3.UP)).normalized()
 	var sb := Basis(out.cross(up), out, up)
 	var rest_inv := skel_.get_bone_global_rest(skel_.find_bone("pelvis")).affine_inverse()
 	saya = Weapons.saya()
 	CharBuilder.attach(model, "pelvis", saya)
-	saya.transform = rest_inv * Transform3D(sb, SAYA_MOUTH)
+	saya.transform = rest_inv * Transform3D(sb, Weapons.SAYA_MOUTH)
 	sheathed_hilt = Weapons.katana(false)
 	# the blade runs down into the scabbard (along -out), the edge up; the guard sits at the mouth
 	var kb := Basis(out.cross(-up), -out, up)
 	CharBuilder.attach(model, "pelvis", sheathed_hilt)
-	sheathed_hilt.transform = rest_inv * Transform3D(kb, SAYA_MOUTH + out * 0.032)
+	sheathed_hilt.transform = rest_inv * Transform3D(kb, Weapons.SAYA_MOUTH + out * 0.032)
 	set_drawn(true)
 
 

@@ -7,6 +7,10 @@ const YARI_HEAD := Vector2(1.55, 1.85)
 const TWO_KATANA := -0.155                 # the left hand, below the right
 const TWO_YARI := 0.6                      # the left hand, ahead of the right
 const BOW_TIPS := Vector2(-0.7, 1.3)
+## The scabbard is thrust through the obi on the left hip, edge up: the hilt points forward
+## and a little in, the tip back and down. Character space, standing at rest.
+const SAYA_MOUTH := Vector3(0.15, 1.0, 0.12)
+const SAYA_OUT := Vector3(-0.22, 0.42, 1.0)
 
 static var _mats := {}
 

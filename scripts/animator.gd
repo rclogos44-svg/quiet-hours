@@ -1,20 +1,20 @@
 class_name Animator
 extends AnimationTree
 ## Layered animation: full-body locomotion (with fight footwork blended by direction), an
-## upper-body pose (aim, guard), upper-body one-shots (shoot, reload), full-body actions
-## (strikes, hit reactions, takedowns) and a final "down" pose (knocked out or dead).
+## upper-body pose (stance, blocks), upper-body one-shots (a thrown knife), full-body actions
+## (cuts, parries, reactions, dodges, finishers) and a final "down" pose (dead).
+## The style picks the fighter's footwork and stance: "" sword, "Sp" spear, "Bow" bow.
 ## Actions play in two slots that cross-fade, so one blow flows into the next without a pop.
 
 const LOCO := ["Idle", "Walk", "Jog_Fwd", "Sprint", "Crouch_Idle", "Crouch_Fwd", "Pistol_Idle",
 	"Idle_TalkingPhone", "Idle_FoldArms", "Walk_Formal", "Idle_Torch", "Idle_Talking", "Walk_Carry", "Fight"]
-const UPPER := ["Pistol_Aim_Neutral", "Pistol_Idle", "Idle_Shield", "Sword_Block", "Fight_Idle", "Fight_Guard"]
+const UPPER := ["Pistol_Aim_Neutral", "Pistol_Idle", "Blk_L", "Blk_R", "Blk_H", "Blk_M", "SpBlk_M", "Lock_Hold"]
 ## Fight footwork: blend position x = to the right, y = forward, 1 = the loops' own speed.
 const FOOTWORK := {"Fight_Idle": Vector2.ZERO, "Fight_Fwd": Vector2(0, 1), "Fight_Back": Vector2(0, -1),
 	"Fight_Left": Vector2(-1, 0), "Fight_Right": Vector2(1, 0)}
 const ACT_XFADE := 0.13
-## Knocked-out and dead poses. The paired takedown victims play their whole move here and
-## stay on its last frame.
-const DOWN := ["Death01", "Hit_Knockback", "V_Slam", "V_Backbreaker"]
+## Dead poses. The finisher victims play their whole move here and stay on its last frame.
+const DOWN := ["Die_Back", "Die_Fwd", "V_Fin_Thrust", "V_Fin_Kesa"]
 
 var _uanim: AnimationNodeAnimation
 var _slots: Array[AnimationNodeAnimation] = []
@@ -26,11 +26,13 @@ var _loco_now := ""
 var _upper_on := false
 var full_busy := 0.0
 var _life: AnimationNodeTransition
+var style := ""
 
 
-static func create(char_root: Node3D) -> Animator:
+static func create(char_root: Node3D, fight_style := "") -> Animator:
 	var t := Animator.new()
 	t.name = "Tree"
+	t.style = fight_style
 	char_root.add_child(t)
 	t.anim_player = t.get_path_to(char_root.get_node("Anim"))
 	t.root_node = NodePath("..")
@@ -38,7 +40,7 @@ static func create(char_root: Node3D) -> Animator:
 	t.active = true
 	# transitions start with no input selected; pick one for each
 	t.set("parameters/life/transition_request", "alive")
-	t.set("parameters/upper/transition_request", "Pistol_Idle")
+	t.set("parameters/upper/transition_request", fight_style + "Fight_Idle")
 	t.set("parameters/act/transition_request", "s0")
 	t.loco("Idle")
 	return t
@@ -59,7 +61,7 @@ func _build(char_root: Node3D) -> void:
 			bs.max_space = Vector2(1, 1)
 			for k in FOOTWORK:
 				var fa := AnimationNodeAnimation.new()
-				fa.animation = k
+				fa.animation = style + k
 				bs.add_blend_point(fa, FOOTWORK[k])
 			bt.add_node("a_" + n, bs)
 			continue
@@ -76,14 +78,15 @@ func _build(char_root: Node3D) -> void:
 
 	var upper := AnimationNodeTransition.new()
 	upper.xfade_time = 0.15
-	for n in UPPER:
+	var uppers: Array = UPPER + [style + "Fight_Idle"]
+	for n in uppers:
 		upper.add_input(n)
 		var a := AnimationNodeAnimation.new()
 		a.animation = n
 		bt.add_node("u_" + n, a)
 	bt.add_node("upper", upper)
-	for i in UPPER.size():
-		bt.connect_node("upper", i, "u_" + UPPER[i])
+	for i in uppers.size():
+		bt.connect_node("upper", i, "u_" + uppers[i])
 
 	var ub := AnimationNodeBlend2.new()
 	ub.filter_enabled = true
@@ -105,7 +108,7 @@ func _build(char_root: Node3D) -> void:
 	bt.connect_node("ublend", 1, "upper")
 
 	_uanim = AnimationNodeAnimation.new()
-	_uanim.animation = "Pistol_Shoot"
+	_uanim.animation = "Throw_Knife"
 	bt.add_node("uanim", _uanim)
 	bt.add_node("uone", uo)
 	bt.connect_node("uone", 0, "ublend")
@@ -116,7 +119,7 @@ func _build(char_root: Node3D) -> void:
 	_act.xfade_time = ACT_XFADE
 	for i in 2:
 		var a := AnimationNodeAnimation.new()
-		a.animation = "Hit_Chest"
+		a.animation = style + "Fight_Idle"
 		_slots.append(a)
 		bt.add_node("s%d" % i, a)
 		var sc := AnimationNodeTimeScale.new()
