@@ -1,6 +1,7 @@
 # Quiet Hours, samurai rework: design
 
-Date: 2026-12-08. Status: draft, waiting for the owner's approval.
+Date: 2026-12-08. Status: approved. The owner answered the open questions and said to build
+phase 1 ("first build the character models, fighting animation and fighting gameplay").
 
 Where a line says **(my call)**, Claude filled it in and the owner hasn't agreed to it yet.
 Everything else is the owner's own decision, from the chat and the game brain
@@ -50,7 +51,8 @@ feeling real.
 - Touch controls (later, if wanted). Multiplayer.
 
 **Anti-goals (a failure even if it works)**
-- Mashing one button wins.
+- Mashing wins an ordinary exchange. Blade locks are the one place where mashing is the point
+  (owner).
 - Fights that look weird: blades passing through bodies or through each other, swings at air,
   pops between moves. These are the owner's earlier complaints about the fist fights.
 - Unfair fights: blows you couldn't see coming, or detection you couldn't read. Brain rule 6
@@ -182,7 +184,10 @@ the camera), as the fists do now.
   - Swordsman: the core enemy.
   - Spearman: longer reach and thrusts. Keeps you at a distance; parry the thrust to get in.
   - Armoured samurai: heavy armour, heavy and unblockable blows. Comes in later waves.
-  - Archer: comes with the stealth phase (section 8), at camps and on watch posts.
+  - Archer: keeps his distance and shoots. His draw is visible, and the arrow can be blocked
+    (at a cost to guard) or dodged. Up close he backs away, and one clean cut kills him. He is
+    on the baseplate from phase 1 (owner: all types), and later also at camps and on watch
+    posts.
 
 ### Blades that really meet
 This is the hardest part to get right, and the part the owner will notice. Because the game picks
@@ -198,8 +203,18 @@ actually meet, and that a blocked or parried blade never passes through a body.
   Silent kills use the short blade (my call).
 - Kills are kills (my call): samurai fights end in death, not knockouts. The old notoriety system
   for killing goes.
-- **Blood (my call):** a short spray on clean cuts, with dark marks on clothes and the ground.
+- **Blood (owner: a little blood):** a short spray on clean cuts and dark marks on the ground.
   No limbs coming off.
+
+### Blade locks (owner)
+- **Rare.** Blade locks happen only now and then. A lock can start when two heavy cuts meet, or,
+  seldom, when an enemy blocks your heavy cut. There is a long gap before the next one can happen
+  (my call on the triggers).
+- **Win it by spamming a key** (owner). The left click, the attack key, is the one to spam (my
+  call). The enemy pushes back at a steady rate, so you must spam faster than they push.
+- The camera moves in. Blades grind and the two faces are close.
+- **Win:** the enemy is thrown off and broken, so you can finish them.
+- **Lose:** you are shoved back and your guard breaks.
 
 ### Camera
 - In a fight, the camera pulls back a little to keep you and the enemy you're fighting in frame.
@@ -294,18 +309,24 @@ and story missions (my call).
   in the brain.
 - **Over the top but realistic,** as the brain's look notes say: real materials and weight, with
   bold, readable poses.
-- **The arena for phase 1 (my call):** a small courtyard of packed earth at night, with wooden
-  walls, lanterns and a few props. It is cheap to draw and replaces the brawl baseplate.
+- **Phase 1 is on a baseplate (owner).** A small courtyard of packed earth at night, with
+  wooden walls and lanterns, can come later (my call).
 
 ## 13. Build order (agreed)
 
-1. **Sword fighting, tuned in the arena.** It includes the katana, the stance and footwork, cuts,
-   blocks, parries, dodges, guard, armour, the three melee enemy types, finishers, knives in the
-   fight, the new clothes, the courtyard arena, sounds and the HUD.
-   - From this phase on, the title screen offers the samurai arena only. The docks job comes off
-     the menu (it stays in git history), and its stealth systems are reused in phase 2 (my call).
+1. **Character models, fight animations and fight gameplay, on a test baseplate (owner).**
+   - The baseplate has every enemy type, and you spawn them yourself to test (owner): keys spawn
+     a swordsman, a spearman, an armoured samurai or an archer, and one key clears them (my
+     call).
+   - It includes the katana and the other weapons, the new clothes and armour, the stance and
+     footwork, cuts, blocks, parries, dodges, guard, armour, blade locks, finishers, knives in
+     the fight, a little blood, sounds and the HUD.
+   - No story yet (owner). The courtyard arena waits.
+   - From this phase on, the title screen offers the samurai baseplate only. The docks job comes
+     off the menu (it stays in git history), and its stealth systems are reused in phase 2 (my
+     call).
 2. **Stealth and the skill tree,** on a small samurai camp. This covers the hearing rules, the
-   whistle, lanterns, hiding, silent kills, archers, the alarm, the new tree and its skills,
+   whistle, lanterns, hiding, silent kills, the alarm, the new tree and its skills,
    jumping, vaulting and climbing.
 3. **The free-roam area.**
 4. **The story and missions.** These get their own brainstorm first.
