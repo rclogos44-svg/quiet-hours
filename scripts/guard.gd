@@ -340,7 +340,7 @@ func _watch_player_cut() -> bool:
 		_def = pick_defence(pa.cut) if broken_t <= 0.0 and not (act.get("kind", "") in ["react", "broken", "recoil"]) else ""
 	if _def == "" or _def_done:
 		return true
-	var left: float = float(pa.hit) - float(pa.t)
+	var left: float = float(pa.land) - float(pa.t)
 	match _def:
 		"block":
 			if left <= BLOCK_LEAD and can_defend():

@@ -18,13 +18,14 @@ const ZONE_PT := {
 	"L": Vector3(0.32, 1.45, 0.42), "R": Vector3(-0.32, 1.40, 0.42),
 	"H": Vector3(0.0, 1.85, 0.35), "M": Vector3(-0.05, 1.2, 0.55),
 }
-## The cuts: the zone of the defender they land on, and their reach.
+## The cuts: the zone of the defender they land on, and their reach. late: frames after the hit
+## key that the blade comes down onto a high block (measured with tools/contact_probe.gd).
 const CUTS := {
 	"C_Kesa": {"zone": "L", "reach": "sword"}, "C_Kiriage": {"zone": "R", "reach": "sword"},
-	"C_Shomen": {"zone": "H", "reach": "sword"}, "C_Tsuki": {"zone": "M", "reach": "sword"},
-	"C_Heavy": {"zone": "H", "reach": "sword"}, "C_Draw": {"zone": "R", "reach": "sword"},
+	"C_Shomen": {"zone": "H", "reach": "sword", "late": 1}, "C_Tsuki": {"zone": "M", "reach": "sword"},
+	"C_Heavy": {"zone": "H", "reach": "sword", "late": 1}, "C_Draw": {"zone": "R", "reach": "sword"},
 	"Sp_Thrust": {"zone": "M", "reach": "spear"}, "Sp_Sweep": {"zone": "L", "reach": "spear"},
-	"H_Crush": {"zone": "H", "reach": "sword"},
+	"H_Crush": {"zone": "H", "reach": "sword", "late": 1},
 }
 ## The block (an upper-body loop) and the parry that meet each zone.
 const BLOCKS := {"L": "Blk_L", "R": "Blk_R", "H": "Blk_H", "M": "Blk_M"}

@@ -141,6 +141,7 @@ func _run() -> void:
 	await lock_and_finish_draw_the_sword()
 	await lock_camera_side_on()
 	await finisher_camera_side_on()
+	await blades_meet_when_a_cut_lands()
 
 	print("sword: %d passed, %d failed" % [passes, fails.size()])
 	quit(1 if fails.size() > 0 else 0)
@@ -753,7 +754,7 @@ func spear_keeps_reach() -> void:
 		await frames(1)
 		var d: float = flat(g.global_position - p.global_position).length()
 		closest = minf(closest, d)
-		if g.act.get("kind", "") == "cut" and g.act.get("done", false) and absf(g.act.t - g.act.hit) < 0.02:
+		if g.act.get("kind", "") == "cut" and g.act.get("done", false) and absf(g.act.t - g.act.land) < 0.02:
 			hits.append(d)
 	check(hits.size() >= 1, "spear_keeps_reach: the spearman attacks (%d)" % hits.size())
 	var ok := true
@@ -1137,3 +1138,32 @@ func finisher_camera_side_on() -> void:
 	await secs(0.6)
 	var a := cam_angle_to_pair(g)
 	check(p.act.get("kind", "") == "finish" and a > 0.9 and a < 1.6, "finisher_camera_side_on: side on in the finisher (%.2f rad)" % a)
+
+
+func blade_of(a) -> Array:
+	return [a.weapon.find_child("Base", true, false).global_position, a.weapon.find_child("Tip", true, false).global_position]
+
+
+## The clash comes as the blades are seen to meet, not while the blade is still in the air: in the
+## frame drawn as a blocked cut lands, its blade is close to the block (the body is drawn a frame
+## behind the fight's clock, and an overhead cut swings 30-40 cm a frame as it comes down).
+func blades_meet_when_a_cut_lands() -> void:
+	for n in ["C_Shomen", "C_Heavy", "C_Kesa", "C_Kiriage", "C_Tsuki", "C_Draw"]:
+		var ab := await pair("ronin", "swordsman", 2.4)
+		var a = ab[0]
+		var b = ab[1]
+		var c := Duel.cut(n, true)
+		b.set_block(true, c["zone"])
+		await frames(20)
+		a.play_act(n, "cut", b, {"contact": c["reach"], "cut": c})
+		var gap := -1.0
+		for i in 90:
+			# at the start of a frame's physics the pose is the last one drawn, and done says
+			# whether the cut landed in that frame
+			await physics_frame
+			if a.act.get("name", "") != n or a.act.get("done", false):
+				var ps := Geometry3D.get_closest_points_between_segments(blade_of(a)[0], blade_of(a)[1], blade_of(b)[0], blade_of(b)[1])
+				gap = ps[0].distance_to(ps[1])
+				break
+		var most := 0.15 if Moves.CUTS[n]["zone"] == "H" else 0.26
+		check(gap >= 0.0 and gap < most, "%s: blades %.2f m apart as it lands on the block (under %.2f)" % [n, gap, most])

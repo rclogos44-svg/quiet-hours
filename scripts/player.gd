@@ -470,7 +470,7 @@ func incoming_zone() -> String:
 	for e in enemies():
 		var a: Dictionary = e.act
 		if a.get("kind", "") == "cut" and a.get("target") == self and not a.get("done", true):
-			var left: float = a.hit - a.t
+			var left: float = a.land - a.t
 			if left < soon:
 				soon = left
 				best = a.cut.get("zone", "M")

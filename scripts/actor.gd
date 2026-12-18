@@ -15,6 +15,9 @@ const KINDS := {
 const CUT_SLACK := 0.6
 ## The longest lunge a cut adds to reach its target.
 const MAX_LUNGE := 2.5
+## The body is drawn a frame behind the fight's clock: a blow lands this long after its move's
+## hit time, so the clash, the sparks and the bounce come as the blade is seen to arrive.
+const SHOWN_LAG := 1.0 / 60.0
 ## How long an attacker whose cut was parried stays thrown open.
 const OPEN_SECS := 0.8
 ## A broken fighter gets this share of a full guard back when the stagger ends.
@@ -323,7 +326,9 @@ func play_act(name: String, act_kind: String, target: Actor = null, opts := {}) 
 	var hit: float = md.get("hit", -1.0)
 	var length: float = opts.get("len", md.get("len", 0.5))
 	act = {"name": name, "kind": act_kind, "target": target, "t": 0.0, "speed": speed,
-		"hit": hit / speed if hit >= 0.0 else -1.0, "len": length / speed, "yaw": yaw,
+		"hit": hit / speed if hit >= 0.0 else -1.0,
+		"land": (hit + Moves.CUTS.get(name, {}).get("late", 0) / 60.0) / speed + SHOWN_LAG if hit >= 0.0 else -1.0,
+		"len": length / speed, "yaw": yaw,
 		"start": global_position, "extra": 0.0, "done": hit < 0.0, "md": md,
 		"cut": opts.get("cut", {}), "contact": opts.get("contact", 0.0),
 		"track": float(opts.get("track", hit)) / speed if hit >= 0.0 else 0.0}
@@ -386,7 +391,7 @@ func act_step(delta: float) -> void:
 			face_dir(flat_to(tg), delta, 22.0)
 	else:
 		rotation.y = lerp_angle(rotation.y, act.yaw, clampf(20.0 * delta, 0.0, 1.0))
-	if not act.done and t >= act.hit:
+	if not act.done and t >= act.land:
 		act.done = true
 		var was: Dictionary = act
 		_act_hit()
