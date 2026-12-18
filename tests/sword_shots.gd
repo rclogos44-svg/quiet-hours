@@ -152,8 +152,8 @@ func cuts() -> void:
 		b.set_block(true, c.zone)
 		await frames(8)
 		a.play_act(name, "cut", b, {"contact": c.reach, "cut": c})
-		# snap() runs two more frames, so the picture is the frame drawn as the blow lands
-		while a.act.get("name", "") == name and a.act.t < float(a.act.land) - 2.0 / 60.0:
+		# run to the frame the blow lands; the picture snap() saves is the frame drawn just then
+		while a.act.get("name", "") == name and not a.act.get("done", false):
 			await frames(1)
 		var mid: Vector3 = (a.global_position + b.global_position) * 0.5
 		var side: Vector3 = (b.global_position - a.global_position).cross(Vector3.UP).normalized()
