@@ -151,10 +151,9 @@ def bake(body, outfits):
     cloth = is_sleeve | is_torso | is_pants
     nm = nmap.copy()
     flat = np.array([0.5, 0.5, 1.0])
-    k = np.where(cloth, 0.82, np.where(is_boot | is_hand, 0.45, 0.0))[..., None]
+    # (the owner wants cloth smooth: no relief or weave left under it)
+    k = np.where(cloth, 1.0, np.where(is_boot | is_hand, 0.45, 0.0))[..., None]
     nm = nm * (1 - k) + flat * k
-    nm[..., 0] += np.where(cloth, weave * 0.035 + grain * 0.03, 0)
-    nm[..., 1] += np.where(cloth, noise(2, 1.0) * 0.035, 0)
     Image.fromarray((np.clip(nm, 0, 1) * 255).astype(np.uint8)).save(os.path.join(OUT, f"{body}_normal.png"))
 
     for name, o in outfits.items():
@@ -272,10 +271,12 @@ def kimono(name, o, col, rough, L):
     front = nz > 0.2
 
     def paint(mask, hexcol, r, tex_amp=0.06, mottle_amp=0.05):
+        # smooth cloth: a faint weave, and only a little of the skin's muscle shading under it
         c = srgb_to_lin(hexc(hexcol))
-        v = 1 + weave * tex_amp + mottle * mottle_amp + grain * 0.03
-        col[mask] = (c[None, :] * (ao[mask] * v[mask])[:, None])
-        rough[mask] = np.clip(r + grain[mask] * 0.05, 0, 1)
+        v = 1 + weave * tex_amp * 0.35 + mottle * mottle_amp + grain * 0.02
+        shade = 1 + (ao[mask] - 1) * 0.35
+        col[mask] = (c[None, :] * (shade * v[mask])[:, None])
+        rough[mask] = np.clip(r + grain[mask] * 0.03, 0, 1)
 
     paint(is_torso | is_sleeve, o["kimono"], 0.9, 0.08, 0.06)
     # the crossed front: an open V showing the under-kimono, edged by the collar band
@@ -290,29 +291,21 @@ def kimono(name, o, col, rough, L):
     paint(obi, o["obi"], 0.8, 0.04, 0.04)
     seam = obi & (np.abs(y - (waist_y + 0.02)) < 0.003)
     col[seam] *= 0.6
-    # hakama with pleat lines down the front
+    # the legs under the hakama (the hakama itself is a mesh), plain
     hak = is_pants & ~obi
     paint(hak, o["hakama"], 0.92, 0.07, 0.06)
-    lx = ax - J["thigh_l"][0]
-    ang = np.arctan2(z - J["thigh_l"][2], lx)
-    pleat = hak & front & (np.abs(np.mod(ang * 7.0, 1.0) - 0.5) < 0.05)
-    col[pleat] *= 0.55
-    if o.get("kyahan"):  # shin wraps under a short hakama
+    if o.get("kyahan"):  # shin wraps under a short hakama, smooth
         sh = is_pants & (y < knee_y - 0.02)
         paint(sh, o["kyahan"], 0.9, 0.05, 0.04)
-        bands = sh & (np.abs(np.mod((y - 0.1) * 30, 1.0) - 0.5) < 0.06)
-        col[bands] *= 0.7
     # tabi and straw sandals
     paint(is_boot, o.get("tabi", "#d6d0c3"), 0.85, 0.03, 0.03)
     sole = is_boot & (y < J["ball_l"][1] + 0.02)
     paint(sole, "#8a7550", 0.95, 0.12, 0.1)
     strap = is_boot & front & (np.abs(y - (J["ball_l"][1] + 0.045)) < 0.008)
     paint(strap, "#5a4a32", 0.9, 0.05, 0.05)
-    if o.get("kote"):  # armoured sleeves on the forearms: dark cloth over small plates
+    if o.get("kote"):  # armoured sleeves on the forearms: smooth dark cloth
         fore = is_sleeve & (ax > J["lowerarm_l"][0] + 0.02)
         paint(fore, o["kote"], 0.6, 0.02, 0.05)
-        mail = fore & ((np.abs(np.mod(ax * 55, 1.0) - 0.5) < 0.1) | (np.abs(np.mod(y * 55, 1.0) - 0.5) < 0.1))
-        col[mail] *= 0.6
         paint(is_hand & (ax < hand_x + 0.06), o["kote"], 0.55, 0.02, 0.04)
 
     out = (lin_to_srgb(col) * 255).astype(np.uint8)

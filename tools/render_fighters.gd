@@ -3,6 +3,11 @@ extends SceneTree
 ## xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 -s tools/render_fighters.gd -- OUT_DIR [loco anim]
 
 func _init() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
+	await process_frame   # the Game autoload is in the tree by now
 	var args := OS.get_cmdline_user_args()
 	var out := args[0] if args.size() > 0 else "/tmp/fighters"
 	var an := args[1] if args.size() > 1 else "Idle"
@@ -49,8 +54,10 @@ func _init() -> void:
 	floor_m.material_override = fm
 	w.add_child(floor_m)
 	var kinds := ["ronin", "swordsman", "spearman", "archer", "samurai"]
+	# loaded, not named: Actor uses the Game autoload, which a -s script cannot see at compile time
+	var actor_s: GDScript = load("res://scripts/actor.gd")
 	for i in kinds.size():
-		var a := Actor.new()
+		var a: Node3D = actor_s.new()
 		w.add_child(a)
 		a.setup_fighter(kinds[i])
 		a.position = Vector3(-2.4 + i * 1.2, 0, 0)
