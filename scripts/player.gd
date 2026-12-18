@@ -33,6 +33,10 @@ const FINISH_RANGE := 2.5
 const CAM_ARM := 3.1
 const CAM_FIGHT := 3.6
 const CAM_FINISH := 2.2
+## In a blade lock or a finisher the camera swings round to look across the two fighters,
+## this far round from behind the player, so neither body hides the blades.
+const CAM_CINE_YAW := 1.2
+const CAM_CINE := 3.0
 ## Throwing knives: how many you carry, how far one looks for a target near where the camera
 ## looks, and when in the throw it leaves the hand (Throw_Knife's hit).
 const KNIVES := 5
@@ -279,6 +283,18 @@ func _animate() -> void:
 	relax_twist()
 
 
+## The enemy in the lock or the finisher under way, for the side-on camera.
+func _cine_target() -> Node3D:
+	var g = null
+	if not lock.is_empty():
+		g = lock.enemy
+	elif act.get("kind", "") == "finish":
+		g = act.target
+	if g == null or not is_instance_valid(g):
+		return null
+	return g
+
+
 func _camera(delta: float) -> void:
 	var captured := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 	if captured and not _was_captured:
@@ -294,6 +310,16 @@ func _camera(delta: float) -> void:
 		length = CAM_FIGHT
 	if cam_close_t > 0.0:
 		length = CAM_FINISH
+	var other := _cine_target()
+	if other:
+		var to := flat_to(other)
+		if to.length() > 0.05:
+			var side_yaw := atan2(-to.x, -to.z) + CAM_CINE_YAW
+			var k := clampf(5.0 * delta, 0, 1)
+			cam_yaw = lerp_angle(cam_yaw, side_yaw, k)
+			cam_pitch = lerpf(cam_pitch, -0.12, k)
+			target = (global_position + other.global_position) * 0.5 + Vector3(0, 1.35, 0)
+			length = CAM_CINE
 	cam_rig.global_position = cam_rig.global_position.lerp(target, clampf(12.0 * delta, 0, 1)) if cam_rig.global_position.distance_to(target) < 3.0 else target
 	cam_rig.rotation = Vector3(0, cam_yaw, 0)
 	cam_pitch_node.rotation = Vector3(cam_pitch, 0, 0)
@@ -556,6 +582,14 @@ func _hit_stop(secs: float) -> void:
 
 # ---------------------------------------------------------------- lock and finisher
 
+## A lock or a finisher always has the sword in hand.
+func _hand_on_sword() -> void:
+	if not drawn:
+		set_drawn(true)
+		Game.play3d("draw", global_position + Vector3(0, 1.0, 0), -6.0, 0.06)
+		_calm_t = 0.0
+
+
 ## A blade lock with this enemy: both hold, blades crossed, faces close, and LMB presses push.
 func begin_lock(g: Actor) -> void:
 	if g == null or not is_instance_valid(g) or g.dead:
@@ -563,6 +597,7 @@ func begin_lock(g: Actor) -> void:
 	set_block(false)
 	_queued = ""
 	_cancel_throw()
+	_hand_on_sword()
 	lock = {"enemy": g, "meter": 0.5, "t": 0.0}
 	_fire_was = ctl.fire
 	play_act("Lock_Hold", "lock", g, {"len": 999.0})
@@ -649,6 +684,7 @@ func _finish(g: Actor) -> void:
 	rotation.y = atan2(-dir.x, -dir.z)
 	set_block(false)
 	_queued = ""
+	_hand_on_sword()
 	play_act(fin, "finish", g, {"dest": dest})
 	invuln = float(act.len)
 	cam_close_t = float(act.len)

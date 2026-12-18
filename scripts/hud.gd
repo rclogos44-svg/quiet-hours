@@ -8,6 +8,7 @@ extends Control
 const HELP := "1 swordsman   2 spearman   3 samurai   4 archer   ·   0 clear   ·   R heal"
 const LINE_W := 200.0
 const ENEMY_W := 64.0
+const LOCK_Y := 0.8          # the lock meter's height on screen, below the fighters
 
 var player: Player
 var main: Node
@@ -126,7 +127,7 @@ func _process(delta: float) -> void:
 	big_label.position = Vector2(vs.x / 2 - 300, vs.y * 0.36)
 	big_label.size = Vector2(600, 60)
 	lock_label.visible = not player.lock.is_empty()
-	lock_label.position = Vector2(vs.x / 2 - 150, vs.y * 0.64 - 30)
+	lock_label.position = Vector2(vs.x / 2 - 150, vs.y * LOCK_Y - 30)
 	lock_label.size = Vector2(300, 24)
 	help_label.position = Vector2(vs.x - 628, vs.y - 40)
 	help_label.size = Vector2(600, 20)
@@ -178,7 +179,7 @@ func _draw() -> void:
 	# the blade lock: push the marker to the right end
 	if not player.lock.is_empty():
 		var mw := 280.0
-		var my := vs.y * 0.64
+		var my := vs.y * LOCK_Y
 		var k: float = clampf(player.lock.meter, 0, 1)
 		draw_rect(Rect2(c.x - mw / 2, my, mw, 4), Color(1, 1, 1, 0.18))
 		draw_rect(Rect2(c.x - mw / 2, my, mw * k, 4), Color(1, 1, 1, 0.92))

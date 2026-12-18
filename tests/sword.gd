@@ -138,6 +138,9 @@ func _run() -> void:
 	await pickup_after_clear()
 	await blood_marks_capped()
 	await bow_string_follows_hand()
+	await lock_and_finish_draw_the_sword()
+	await lock_camera_side_on()
+	await finisher_camera_side_on()
 
 	print("sword: %d passed, %d failed" % [passes, fails.size()])
 	quit(1 if fails.size() > 0 else 0)
@@ -1078,3 +1081,59 @@ func bow_string_follows_hand() -> void:
 	check(moved > 0.05, "bow_string_follows_hand: the string comes back with the hand (%.3f m)" % moved)
 	await frames(2)
 	check(s.transform.is_equal_approx(rest), "bow_string_follows_hand: it rests again after the loose")
+
+
+## Render found: a lock (and a finisher) begun with the sword sheathed left the ronin
+## pushing with empty hands.
+func lock_and_finish_draw_the_sword() -> void:
+	var gs: Array = await with_enemies([["swordsman", Vector3(0, 0, 2.0)]])
+	var g = gs[0]
+	g.atk_cd = 99.0
+	p.set_drawn(false)
+	p.begin_lock(g)
+	await frames(2)
+	check(p.drawn, "lock_and_finish_draw_the_sword: a lock puts the sword in hand")
+	p.end_lock(true)
+	await secs(1.0)
+	gs = await with_enemies([["swordsman", Vector3(0, 0, 2.2)]])
+	g = gs[0]
+	g.atk_cd = 99.0
+	g.break_guard()
+	p.set_drawn(false)
+	await tap("finish", 1)
+	check(p.act.get("kind", "") == "finish", "lock_and_finish_draw_the_sword: the finisher starts (%s)" % p.act.get("name", ""))
+	check(p.drawn, "lock_and_finish_draw_the_sword: a finisher puts the sword in hand")
+
+
+## The angle between where the camera looks (flat) and the line from the player to g.
+func cam_angle_to_pair(g: Node3D) -> float:
+	var f: Vector3 = -p.cam.global_transform.basis.z
+	f.y = 0.0
+	var to: Vector3 = flat(g.global_position - p.global_position)
+	return f.normalized().angle_to(to.normalized())
+
+
+## Render found: in a lock the camera sat behind the player, whose back hid the crossed
+## blades and the enemy. It swings round to look across the two.
+func lock_camera_side_on() -> void:
+	var gs: Array = await with_enemies([["samurai", Vector3(0, 0, 2.0)]])
+	var g = gs[0]
+	g.atk_cd = 99.0
+	await secs(0.3)
+	check(cam_angle_to_pair(g) < 0.4, "lock_camera_side_on: behind the player before (%.2f)" % cam_angle_to_pair(g))
+	p.begin_lock(g)
+	await secs(1.0)
+	var a := cam_angle_to_pair(g)
+	check(a > 0.9 and a < 1.6, "lock_camera_side_on: side on in the lock (%.2f rad)" % a)
+	p.end_lock(true)
+
+
+func finisher_camera_side_on() -> void:
+	var gs: Array = await with_enemies([["swordsman", Vector3(0, 0, 2.2)]])
+	var g = gs[0]
+	g.atk_cd = 99.0
+	g.break_guard()
+	await tap("finish", 1)
+	await secs(0.6)
+	var a := cam_angle_to_pair(g)
+	check(p.act.get("kind", "") == "finish" and a > 0.9 and a < 1.6, "finisher_camera_side_on: side on in the finisher (%.2f rad)" % a)
