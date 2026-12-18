@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the web version for a claude.ai artifact.
 # The engine (38 MB) is over the host's per-file limit, so the engine and the game data are
-# gzipped and split into parts under 14 MiB, named .wasm; web/index.html joins and unzips them.
+# gzipped and split into parts under 14 MiB, named .wasm; web/index.html joins and unzips them
+# (this script writes the list of parts into it).
 # Usage: tools/pack_web.sh OUT_DIR
 set -euo pipefail
 OUT=${1:?output folder}
@@ -21,5 +22,8 @@ done
 W=$(stat -c %s "$EXP/index.wasm")
 P=$(stat -c %s "$EXP/index.pck")
 sed -i "s/const SIZES = {[^}]*};/const SIZES = { \"index.wasm\": $W, \"index.pck\": $P };/" "$OUT/index.html"
-echo "Packed into $OUT (if a file was split into more than one part, list every part in PARTS in index.html)"
+# every part of each file, in order, so the page joins them all however many there are
+list() { (cd "$OUT" && ls "$1"-?.wasm | sed 's/.*/"&"/' | paste -sd, | sed 's/,/, /g'); }
+sed -i "s/const PARTS = {[^}]*};/const PARTS = { \"index.wasm\": [$(list engine)], \"index.pck\": [$(list data)] };/" "$OUT/index.html"
+echo "Packed into $OUT"
 ls -la "$OUT"

@@ -29,12 +29,15 @@ static func anim_lib() -> AnimationLibrary:
 			_lib.add_animation(n, a)
 		s.free()
 	# our own moves, baked from keyframed poses on the male skeleton
+	var t0 := Time.get_ticks_msec()
 	var body: Node = load("res://assets/chars/Superhero_Male_FullBody.gltf").instantiate()
 	PoseAnim.init_from(body.get_node("Armature/Skeleton3D"))
 	var moves := Moves.all()
 	for n in moves:
 		_lib.add_animation(n, PoseAnim.bake(moves[n]))
 	body.free()
+	# one line in the console, to watch the start-up cost in the browser
+	print("Quiet Hours: %d moves baked in %d ms" % [moves.size(), Time.get_ticks_msec() - t0])
 	return _lib
 
 
