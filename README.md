@@ -39,11 +39,21 @@ Left click cut, hold for heavy · Right click parry, hold to block · Q knife ·
 On the baseplate: 1 swordsman · 2 spearman · 3 samurai · 4 archer · 0 clear · R heal.
 When you fall you get back up after two seconds.
 
+On a phone (best held sideways): the left thumb moves (a stick appears where it lands; push
+past the ring to sprint), a drag anywhere else looks around. Bottom right: Cut (tap, hold for
+heavy), Block (tap to parry, hold to block), Dodge, Knife, Crouch, and Finish when someone can
+be finished. Tap Cut fast in a blade lock. Top right: Spawn opens a row of enemies, Clear and
+Heal; the bars pause.
+
 ## Run and test
 - Open `project.godot` in Godot 4.5 (Compatibility renderer) and press Play.
 - Sword fighting: `godot --headless --fixed-fps 60 -s tests/sword.gd`
 - The moves and the rules of a duel: `godot --headless --fixed-fps 60 -s tests/moves_check.gd`
 - The baseplate (spawning, clearing, falling, the HUD): `godot --headless --fixed-fps 60 -s tests/baseplate.gd`
+- The phone controls: `godot --headless --fixed-fps 60 -s tests/touch.gd`
+- The web build in a phone browser and on a computer (serve a build on port 8765 first):
+  `node tests/web_phone.js [SHOT_DIR]`
+- The phone controls on screen: `xvfb-run -a -s "-screen 0 2600x1300x24" godot --rendering-driver opengl3 --resolution 844x390 -s tools/render_touch.gd -- OUT_DIR`
 - Each prints only problems and a one-line summary.
 - The fighters: `xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 -s tools/render_fighters.gd -- OUT_DIR`
 - Blood, sparks, the knife and the bow string up close: `xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 --fixed-fps 60 -s tools/render_fx.gd -- OUT_DIR`

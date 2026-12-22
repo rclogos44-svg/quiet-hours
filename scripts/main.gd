@@ -18,6 +18,9 @@ var menu: Control
 var font: Font
 var playing := false
 var title_cam: Camera3D
+## Phone controls: on when the screen takes touches (or the first touch comes in).
+var touch_on := false
+var touch: TouchControls
 var _orbit := 0.0
 var _spawned := 0
 
@@ -25,6 +28,20 @@ var _spawned := 0
 func _ready() -> void:
 	font = load("res://assets/fonts/Inter.ttf")
 	Guard.max_attackers = 2
+	touch_on = touch_on or DisplayServer.is_touchscreen_available()
+	if OS.has_feature("web"):
+		# the browser's canvas is in device pixels: draw text and buttons at their real size
+		get_window().content_scale_factor = clampf(DisplayServer.screen_get_scale(), 1.0, 4.0)
+	get_viewport().size_changed.connect(_fit_3d)
+	_fit_3d()
+	if OS.has_feature("web"):
+		# reported four times a second, paused or not
+		var t := Timer.new()
+		t.wait_time = 0.25
+		t.process_mode = Node.PROCESS_MODE_ALWAYS
+		t.timeout.connect(_web_state)
+		add_child(t)
+		t.start()
 	level = Level.new()
 	add_child(level)
 	ui = CanvasLayer.new()
@@ -60,10 +77,46 @@ func start() -> void:
 	hud.player = player
 	hud.main = self
 	ui.add_child(hud)
+	if touch_on:
+		_add_touch()
 	playing = true
-	if not Game.test_mode:
+	if Game.test_mode:
+		return
+	if touch_on:
+		hud.toast("Left thumb moves  ·  drag to look  ·  tap Cut, hold it for a heavy cut", 7.0)
+	else:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		hud.toast("LMB cut, hold for a heavy cut  ·  RMB parry, hold to block  ·  Space dodge  ·  Q knife  ·  F finish", 7.0)
+
+
+func _add_touch() -> void:
+	if touch:
+		return
+	touch = TouchControls.new()
+	touch.player = player
+	touch.main = self
+	ui.add_child(touch)
+	hud.touch = true
+	# a touch is only a touch while playing: not also a mouse click that cuts
+	Input.emulate_mouse_from_touch = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+## On a phone the 3D draws at about 760 lines on the short side and is scaled up: a phone's
+## full pixel count is more than its GPU can keep smooth. Text and buttons stay sharp.
+func _fit_3d() -> void:
+	if not touch_on:
+		return
+	var ws := get_window().size
+	get_viewport().scaling_3d_scale = clampf(760.0 / maxf(minf(ws.x, ws.y), 1.0), 0.5, 1.0)
+
+
+func _input(e: InputEvent) -> void:
+	if e is InputEventScreenTouch and e.pressed and not touch_on:
+		touch_on = true
+		_fit_3d()
+		if playing:
+			_add_touch()
 
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -183,6 +236,32 @@ func hurt_flash(a: float, _from: Vector3) -> void:
 		hud.hurt(a)
 
 
+## For the saved browser playtest (tests/web_phone.js): what the game is doing, and where
+## its buttons are in page points, as window.qh.
+func _web_state() -> void:
+	var st := {"playing": playing, "paused": get_tree().paused, "touch": touch != null and touch.visible,
+		"mouse_from_touch": Input.emulate_mouse_from_touch, "screen": [get_viewport().get_visible_rect().size.x, get_viewport().get_visible_rect().size.y],
+		"scale3d": get_viewport().scaling_3d_scale, "buttons": {}}
+	if menu and is_instance_valid(menu):
+		for b in menu.find_children("*", "Button", true, false):
+			var r: Rect2 = b.get_global_rect()
+			st.buttons[b.text] = [r.position.x, r.position.y, r.size.x, r.size.y]
+	if player:
+		st["pos"] = [player.global_position.x, player.global_position.z]
+		st["yaw"] = player.cam_yaw
+		st["act"] = player.act.get("kind", "")
+		st["drawn"] = player.drawn
+		st["guards"] = get_tree().get_nodes_in_group("guards").size()
+		st["hp"] = player.hp
+	if touch and touch.visible:
+		var lay := touch.layout(get_viewport().get_visible_rect().size)
+		for n in lay:
+			if n == "stick_zone" or n == "stick" or touch.shown(n):
+				var r: Rect2 = lay[n]
+				st.buttons[n] = [r.position.x, r.position.y, r.size.x, r.size.y]
+	JavaScriptBridge.eval("window.qh = " + JSON.stringify(st) + ";")
+
+
 # ---------------------------------------------------------------- menus
 
 func _clear_menu() -> void:
@@ -194,6 +273,10 @@ func _clear_menu() -> void:
 func _base_menu(dim := 0.55) -> VBoxContainer:
 	_clear_menu()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	# menu buttons take taps; the touch controls hide (and let go of everything)
+	Input.emulate_mouse_from_touch = true
+	if touch:
+		touch.visible = false
 	menu = Control.new()
 	menu.set_anchors_preset(Control.PRESET_FULL_RECT)
 	menu.process_mode = Node.PROCESS_MODE_ALWAYS
@@ -270,7 +353,10 @@ func _show_title() -> void:
 	gap.custom_minimum_size = Vector2(0, 10)
 	v.add_child(gap)
 	_button(v, "Baseplate", start, true)
-	var keys := _text(v, "WASD move · Shift sprint · LMB cut, hold for heavy · RMB parry, hold to block · Space dodge · Q knife · F finish · 1-4 spawn · 0 clear · R heal · P pause", 13, Color(1, 1, 1, 0.5))
+	var help := "WASD move · Shift sprint · LMB cut, hold for heavy · RMB parry, hold to block · Space dodge · Q knife · F finish · 1-4 spawn · 0 clear · R heal · P pause"
+	if touch_on:
+		help = "Left thumb moves, push past the ring to sprint · drag to look · Cut, Block, Dodge, Knife bottom right · Spawn top right · best played sideways"
+	var keys := _text(v, help, 13, Color(1, 1, 1, 0.5))
 	keys.custom_minimum_size = Vector2(0, 40)
 
 
@@ -278,7 +364,11 @@ func _toggle_pause() -> void:
 	if get_tree().paused:
 		get_tree().paused = false
 		_clear_menu()
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		if touch:
+			Input.emulate_mouse_from_touch = false
+			touch.visible = true
+		else:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		return
 	get_tree().paused = true
 	var v := _base_menu(0.6)
@@ -292,4 +382,5 @@ func _to_title() -> void:
 	get_tree().paused = false
 	Engine.time_scale = 1.0
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	Input.emulate_mouse_from_touch = true
 	get_tree().reload_current_scene()

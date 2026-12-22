@@ -78,6 +78,7 @@ func _run() -> void:
 	await clear_mid_lock()
 	await death_and_back_up()
 	await hud_lock_meter_shows()
+	await sword_stays_out_after_a_swing()
 	no_mouse_jump_after_capture()
 
 	print("baseplate: %d passed, %d failed" % [passes, fails.size()])
@@ -240,3 +241,32 @@ func no_mouse_jump_after_capture() -> void:
 	check(is_equal_approx(p.cam_pitch, pitch1), "no_mouse_jump_after_capture: mouse moves right after capture are ignored")
 	p._look_grace = 0.0
 	p.cam_pitch = pitch0
+
+
+## On an empty plate every cut put the sword straight back: the calm timer that sheathes it
+## after SHEATHE_AFTER seconds was never reset by swinging, so each tap was a draw cut.
+func sword_stays_out_after_a_swing() -> void:
+	await fresh()
+	await secs(7.0)
+	p.ctl.fire = true
+	await frames(3)
+	p.ctl.fire = false
+	await frames(3)
+	check(p.act.get("name", "") == "C_Draw", "sword_stays_out_after_a_swing: the first cut draws (%s)" % p.act.get("name", ""))
+	for i in 120:
+		if p.act.is_empty():
+			break
+		await frames(1)
+	await secs(0.5)
+	check(p.drawn, "sword_stays_out_after_a_swing: the sword stays out after the cut")
+	p.ctl.fire = true
+	await frames(3)
+	p.ctl.fire = false
+	await frames(3)
+	check(p.act.get("name", "") in p.CHAIN, "sword_stays_out_after_a_swing: the next tap is a light cut (%s)" % p.act.get("name", ""))
+	for i in 120:
+		if p.act.is_empty():
+			break
+		await frames(1)
+	await secs(p.SHEATHE_AFTER + 0.5)
+	check(not p.drawn, "sword_stays_out_after_a_swing: and goes away after %.0f calm seconds" % p.SHEATHE_AFTER)

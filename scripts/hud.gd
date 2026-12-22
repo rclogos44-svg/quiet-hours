@@ -9,9 +9,11 @@ const HELP := "1 swordsman   2 spearman   3 samurai   4 archer   ·   0 clear   
 const LINE_W := 200.0
 const ENEMY_W := 64.0
 const LOCK_Y := 0.8          # the lock meter's height on screen, below the fighters
+const LOCK_Y_TOUCH := 0.335  # on a phone: above their heads, below the spawn row
 
 var player: Player
 var main: Node
+var touch := false              # phone controls: no key help, the lines go top left
 var font: Font
 var prompt_label: Label
 var toast_label: Label
@@ -118,6 +120,7 @@ func _process(delta: float) -> void:
 	_flash = maxf(0.0, _flash - delta * 2.5)
 	flash_rect.color.a = _flash
 	prompt_label.text = player.prompt
+	prompt_label.visible = not touch
 	prompt_label.position = Vector2(vs.x / 2 - 200, vs.y - 120)
 	prompt_label.size = Vector2(400, 30)
 	_toast_t -= delta
@@ -127,8 +130,11 @@ func _process(delta: float) -> void:
 	big_label.position = Vector2(vs.x / 2 - 300, vs.y * 0.36)
 	big_label.size = Vector2(600, 60)
 	lock_label.visible = not player.lock.is_empty()
-	lock_label.position = Vector2(vs.x / 2 - 150, vs.y * LOCK_Y - 30)
-	lock_label.size = Vector2(300, 24)
+	lock_label.text = "Tap Cut fast" if touch else "Spam left click"
+	var lg := _lock_geom(vs)
+	lock_label.position = lg.label.position
+	lock_label.size = lg.label.size
+	help_label.visible = not touch
 	help_label.position = Vector2(vs.x - 628, vs.y - 40)
 	help_label.size = Vector2(600, 20)
 	queue_redraw()
@@ -140,18 +146,20 @@ func _draw() -> void:
 	var vs := get_viewport_rect().size
 	var c := vs / 2
 	# health, guard and knives, bottom left
-	var x := 28.0
-	var y := vs.y - 52.0
-	draw_rect(Rect2(x, y, LINE_W, 4), Color(1, 1, 1, 0.18))
+	var stat := status_rect(vs)
+	var x := stat.position.x
+	var y := stat.position.y + 2.0
+	var lw := stat.size.x - 16.0 - Player.KNIVES * 7.0
+	draw_rect(Rect2(x, y, lw, 4), Color(1, 1, 1, 0.18))
 	var hc := Color(1, 1, 1, 0.92) if player.hp > player.max_hp * 0.35 else Color(0.95, 0.3, 0.25)
-	draw_rect(Rect2(x, y, LINE_W * clampf(player.hp / player.max_hp, 0, 1), 4), hc)
-	draw_rect(Rect2(x, y + 9, LINE_W, 2), Color(1, 1, 1, 0.1))
+	draw_rect(Rect2(x, y, lw * clampf(player.hp / player.max_hp, 0, 1), 4), hc)
+	draw_rect(Rect2(x, y + 9, lw, 2), Color(1, 1, 1, 0.1))
 	var broken: bool = player.broken_t > 0.0
 	var ga := 0.25 + 0.2 * sin(Time.get_ticks_msec() / 60.0) if broken else 0.55
-	draw_rect(Rect2(x, y + 9, LINE_W * clampf(player.guard / player.max_guard, 0, 1), 2), Color(1, 1, 1, ga))
+	draw_rect(Rect2(x, y + 9, lw * clampf(player.guard / player.max_guard, 0, 1), 2), Color(1, 1, 1, ga))
 	for i in Player.KNIVES:
 		var on: bool = i < player.knives
-		draw_rect(Rect2(x + LINE_W + 16 + i * 7, y - 2, 2, 12), Color(1, 1, 1, 0.85 if on else 0.15))
+		draw_rect(Rect2(x + lw + 16 + i * 7, y - 2, 2, 12), Color(1, 1, 1, 0.85 if on else 0.15))
 	# a faint dot where a knife goes with nobody to aim at
 	if not player.dead:
 		draw_circle(c, 2.0, Color(1, 1, 1, 0.3))
@@ -178,12 +186,46 @@ func _draw() -> void:
 			draw_rect(Rect2(sp.x - ENEMY_W / 2, ly, ENEMY_W * clampf(g.guard / g.max_guard, 0, 1), 2), Color(1, 1, 1, ea))
 	# the blade lock: push the marker to the right end
 	if not player.lock.is_empty():
-		var mw := 280.0
-		var my := vs.y * LOCK_Y
+		var bar: Rect2 = _lock_geom(vs).bar
 		var k: float = clampf(player.lock.meter, 0, 1)
-		draw_rect(Rect2(c.x - mw / 2, my, mw, 4), Color(1, 1, 1, 0.18))
-		draw_rect(Rect2(c.x - mw / 2, my, mw * k, 4), Color(1, 1, 1, 0.92))
-		draw_rect(Rect2(c.x - 1, my - 4, 2, 12), Color(1, 1, 1, 0.5))
+		draw_rect(bar, Color(1, 1, 1, 0.18))
+		draw_rect(Rect2(bar.position, Vector2(bar.size.x * k, bar.size.y)), Color(1, 1, 1, 0.92))
+		draw_rect(Rect2(bar.get_center().x - 1, bar.position.y - 4, 2, 12), Color(1, 1, 1, 0.5))
+
+
+## Health, guard and knives together. On a computer: bottom left. On a phone the thumb owns
+## the bottom left: top left, and shorter on a narrow screen so it clears the top buttons.
+func status_rect(vs: Vector2) -> Rect2:
+	var lw := LINE_W
+	var x := 28.0
+	var y := vs.y - 54.0
+	if touch:
+		lw = clampf(vs.x * 0.3, 90.0, LINE_W)
+		x = maxf(minf(vs.x, vs.y) * 0.03, 10.0)
+		y = x + 2.0
+	return Rect2(x, y, lw + 16.0 + Player.KNIVES * 7.0, 14.0)
+
+
+## Where the lock meter (bar) and its words (label) go. On a computer: low, the words above
+## the bar. On a phone the wide screen puts the fighters' legs there, and the thumbs own the
+## bottom: up above the heads, the words beside the bar.
+func _lock_geom(vs: Vector2) -> Dictionary:
+	var mw := 280.0
+	if not touch:
+		var my := vs.y * LOCK_Y
+		return {"bar": Rect2(vs.x / 2 - mw / 2, my, mw, 4), "label": Rect2(vs.x / 2 - 150, my - 30, 300, 24)}
+	var lw := 110.0
+	mw = minf(mw, vs.x - 24.0 - lw - 12.0)
+	var x0 := vs.x / 2 - (lw + 12.0 + mw) / 2
+	var my := vs.y * LOCK_Y_TOUCH
+	return {"bar": Rect2(x0 + lw + 12.0, my - 2, mw, 4), "label": Rect2(x0, my - 12, lw, 24)}
+
+
+## The lock meter and its words together, on a screen of this size.
+func lock_rect(vs: Vector2) -> Rect2:
+	var lg := _lock_geom(vs)
+	var bar: Rect2 = lg.bar
+	return lg.label.merge(Rect2(bar.position - Vector2(0, 4), Vector2(bar.size.x, 12)))
 
 
 ## The warning: a small lightning bolt, white with a dark edge so it reads on any background.

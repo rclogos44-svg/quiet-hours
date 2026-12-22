@@ -145,6 +145,13 @@ func look(rel: Vector2) -> void:
 	cam_pitch = clampf(cam_pitch - rel.y * s, -1.2, 0.75)
 
 
+## Touch look (the phone's drag): turn by these angles, in radians. No spike guard: a drag
+## has no pointer-lock jump.
+func turn(dyaw: float, dpitch: float) -> void:
+	cam_yaw -= dyaw
+	cam_pitch = clampf(cam_pitch - dpitch, -1.2, 0.75)
+
+
 func _read_input() -> void:
 	if scripted:
 		return
@@ -378,6 +385,7 @@ func _combat(delta: float) -> void:
 	# RMB: a press is a parry; held, a block that meets the cut coming in
 	var aim_down: bool = ctl.aim
 	if aim_down and not _aim_was:
+		_calm_t = 0.0
 		if not drawn:
 			set_drawn(true)
 			Game.play3d("draw", global_position + Vector3(0, 1.0, 0), -6.0, 0.06)
@@ -445,6 +453,7 @@ func _start_queued() -> void:
 
 func _start_cut(which: String) -> void:
 	_queued = ""
+	_calm_t = 0.0   # a swing is not calm: the sword stays out for SHEATHE_AFTER after it
 	var name := which
 	if not drawn:
 		name = "C_Draw"
@@ -659,6 +668,11 @@ func abort_lock() -> void:
 	changed.emit()
 
 
+## Whether F would finish someone now.
+func can_finish() -> bool:
+	return lock.is_empty() and _finish_target() != null
+
+
 ## A broken enemy close enough to finish.
 func _finish_target() -> Actor:
 	var best: Actor = null
@@ -711,6 +725,7 @@ func _start_throw() -> void:
 	if knives <= 0 or _throw_t >= 0.0 or dead or not lock.is_empty() or broken_t > 0.0 or not act.is_empty():
 		return
 	knives -= 1
+	_calm_t = 0.0
 	_throw_t = 0.0
 	_throw_target = _knife_target()
 	_throw_dir = flat_to(_throw_target) if _throw_target else -Basis(Vector3.UP, cam_yaw).z
